@@ -1,0 +1,97 @@
+Screen {
+    layout: horizontal;
+    background: #212121;
+    color: #ececec;
+}
+
+#sidebar {
+    width: 26;
+    background: #171717;
+    padding: 1 2;
+}
+
+#brand {
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+#new-chat {
+    width: 100%;
+    margin-bottom: 2;
+    background: #171717;
+    color: #ececec;
+    border: round #3a3a3a;
+}
+
+#new-chat:hover, #new-chat:focus {
+    background: #2a2a2a;
+}
+
+#stats {
+    color: #b4b4b4;
+}
+
+#main {
+    align-horizontal: center;
+    padding: 0 3 1 3;
+}
+
+#main > * {
+    max-width: 100;
+}
+
+#model {
+    padding: 1 0;
+    color: #b4b4b4;
+    text-style: bold;
+}
+
+#messages {
+    height: 1fr;
+    scrollbar-size-vertical: 1;
+    scrollbar-background: #212121;
+    scrollbar-color: #424242;
+}
+
+#greeting {
+    height: 100%;
+    content-align: center middle;
+    text-style: bold;
+}
+
+.user {
+    height: auto;
+    align-horizontal: right;
+    margin: 1 0;
+}
+
+.user Static {
+    width: auto;
+    max-width: 80%;
+    padding: 1 2;
+    background: #303030;
+}
+
+Markdown {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+}
+
+#bar {
+    height: 1;
+    margin-top: 1;
+}
+
+#legend {
+    height: 1;
+    color: #8e8e8e;
+}
+
+#composer, #composer:focus {
+    height: 3;
+    margin-top: 1;
+    padding: 1 2;
+    background: #303030;
+    border: none;
+}

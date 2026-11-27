@@ -1,0 +1,17 @@
+[project]
+name = "mac-streaming-agent"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "mlx-lm>=0.32.2",
+    "textual>=8.2.8",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
