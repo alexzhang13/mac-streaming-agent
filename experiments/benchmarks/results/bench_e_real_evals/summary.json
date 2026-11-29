@@ -1,0 +1,903 @@
+{
+  "model": "mlx-community/Qwen3.5-4B-MLX-4bit",
+  "kv_budget": 4096,
+  "mlx_cache_limit_mb": 256,
+  "end_footprint_mb": 2801.8,
+  "babilong": {
+    "qa1": {
+      "4k": {
+        "n": 3,
+        "mean_stream_tokens": 3651,
+        "streaming_only_correct": 2,
+        "streaming_only_acc_pct": 66.7,
+        "streaming_rag_correct": 3,
+        "streaming_rag_acc_pct": 100.0,
+        "mean_rag_ms": 0.37,
+        "details": [
+          {
+            "idx": 0,
+            "question": "Where is Mary?",
+            "target": "bathroom",
+            "stream_tokens": 3878,
+            "streaming_ans": "bathroom",
+            "streaming_ok": true,
+            "rag_ans": "bathroom",
+            "rag_ok": true,
+            "rag_ms": 0.54
+          },
+          {
+            "idx": 1,
+            "question": "Where is Sandra?",
+            "target": "kitchen",
+            "stream_tokens": 3454,
+            "streaming_ans": "The hallway",
+            "streaming_ok": false,
+            "rag_ans": "kitchen",
+            "rag_ok": true,
+            "rag_ms": 0.3
+          },
+          {
+            "idx": 2,
+            "question": "Where is Mary?",
+            "target": "kitchen",
+            "stream_tokens": 3621,
+            "streaming_ans": "kitchen",
+            "streaming_ok": true,
+            "rag_ans": "kitchen",
+            "rag_ok": true,
+            "rag_ms": 0.27
+          }
+        ]
+      },
+      "16k": {
+        "n": 3,
+        "mean_stream_tokens": 15762,
+        "streaming_only_correct": 1,
+        "streaming_only_acc_pct": 33.3,
+        "streaming_rag_correct": 3,
+        "streaming_rag_acc_pct": 100.0,
+        "mean_rag_ms": 0.59,
+        "details": [
+          {
+            "idx": 0,
+            "question": "Where is Mary?",
+            "target": "bathroom",
+            "stream_tokens": 16223,
+            "streaming_ans": "Cottage",
+            "streaming_ok": false,
+            "rag_ans": "Bathroom",
+            "rag_ok": true,
+            "rag_ms": 0.82
+          },
+          {
+            "idx": 1,
+            "question": "Where is Sandra?",
+            "target": "kitchen",
+            "stream_tokens": 14971,
+            "streaming_ans": "Bathroom",
+            "streaming_ok": false,
+            "rag_ans": "kitchen",
+            "rag_ok": true,
+            "rag_ms": 0.61
+          },
+          {
+            "idx": 2,
+            "question": "Where is Mary?",
+            "target": "kitchen",
+            "stream_tokens": 16094,
+            "streaming_ans": "kitchen",
+            "streaming_ok": true,
+            "rag_ans": "kitchen",
+            "rag_ok": true,
+            "rag_ms": 0.32
+          }
+        ]
+      },
+      "32k": {
+        "n": 3,
+        "mean_stream_tokens": 32694,
+        "streaming_only_correct": 2,
+        "streaming_only_acc_pct": 66.7,
+        "streaming_rag_correct": 3,
+        "streaming_rag_acc_pct": 100.0,
+        "mean_rag_ms": 2.19,
+        "details": [
+          {
+            "idx": 0,
+            "question": "Where is Mary?",
+            "target": "bathroom",
+            "stream_tokens": 32998,
+            "streaming_ans": "Not mentioned",
+            "streaming_ok": false,
+            "rag_ans": "Bathroom",
+            "rag_ok": true,
+            "rag_ms": 0.52
+          },
+          {
+            "idx": 1,
+            "question": "Where is Sandra?",
+            "target": "kitchen",
+            "stream_tokens": 32572,
+            "streaming_ans": "Kitchen",
+            "streaming_ok": true,
+            "rag_ans": "kitchen",
+            "rag_ok": true,
+            "rag_ms": 4.92
+          },
+          {
+            "idx": 2,
+            "question": "Where is Mary?",
+            "target": "kitchen",
+            "stream_tokens": 32513,
+            "streaming_ans": "kitchen",
+            "streaming_ok": true,
+            "rag_ans": "kitchen",
+            "rag_ok": true,
+            "rag_ms": 1.13
+          }
+        ]
+      }
+    },
+    "qa2": {
+      "4k": {
+        "n": 3,
+        "mean_stream_tokens": 3624,
+        "streaming_only_correct": 1,
+        "streaming_only_acc_pct": 33.3,
+        "streaming_rag_correct": 2,
+        "streaming_rag_acc_pct": 66.7,
+        "mean_rag_ms": 2.56,
+        "details": [
+          {
+            "idx": 0,
+            "question": "Where is the football?",
+            "target": "kitchen",
+            "stream_tokens": 3715,
+            "streaming_ans": "kitchen",
+            "streaming_ok": true,
+            "rag_ans": "the kitchen",
+            "rag_ok": true,
+            "rag_ms": 2.01
+          },
+          {
+            "idx": 1,
+            "question": "Where is the milk?",
+            "target": "garden",
+            "stream_tokens": 3256,
+            "streaming_ans": "The kitchen",
+            "streaming_ok": false,
+            "rag_ans": "The garden",
+            "rag_ok": true,
+            "rag_ms": 4.23
+          },
+          {
+            "idx": 2,
+            "question": "Where is the apple?",
+            "target": "bedroom",
+            "stream_tokens": 3901,
+            "streaming_ans": "In the spare room",
+            "streaming_ok": false,
+            "rag_ans": "The spare room",
+            "rag_ok": false,
+            "rag_ms": 1.45
+          }
+        ]
+      },
+      "16k": {
+        "n": 3,
+        "mean_stream_tokens": 16525,
+        "streaming_only_correct": 0,
+        "streaming_only_acc_pct": 0.0,
+        "streaming_rag_correct": 0,
+        "streaming_rag_acc_pct": 0.0,
+        "mean_rag_ms": 1.93,
+        "details": [
+          {
+            "idx": 0,
+            "question": "Where is the football?",
+            "target": "kitchen",
+            "stream_tokens": 16210,
+            "streaming_ans": "Nowhere",
+            "streaming_ok": false,
+            "rag_ans": "Daniel grabbed the football there.",
+            "rag_ok": false,
+            "rag_ms": 4.01
+          },
+          {
+            "idx": 1,
+            "question": "Where is the milk?",
+            "target": "garden",
+            "stream_tokens": 16517,
+            "streaming_ans": "Bathroom",
+            "streaming_ok": false,
+            "rag_ans": "Mary's",
+            "rag_ok": false,
+            "rag_ms": 1.0
+          },
+          {
+            "idx": 2,
+            "question": "Where is the apple?",
+            "target": "bedroom",
+            "stream_tokens": 16848,
+            "streaming_ans": "Mary's hand",
+            "streaming_ok": false,
+            "rag_ans": "Mary's hand",
+            "rag_ok": false,
+            "rag_ms": 0.8
+          }
+        ]
+      },
+      "32k": {
+        "n": 3,
+        "mean_stream_tokens": 33058,
+        "streaming_only_correct": 0,
+        "streaming_only_acc_pct": 0.0,
+        "streaming_rag_correct": 0,
+        "streaming_rag_acc_pct": 0.0,
+        "mean_rag_ms": 1.04,
+        "details": [
+          {
+            "idx": 0,
+            "question": "Where is the football?",
+            "target": "kitchen",
+            "stream_tokens": 33010,
+            "streaming_ans": "Not mentioned",
+            "streaming_ok": false,
+            "rag_ans": "Daniel's house",
+            "rag_ok": false,
+            "rag_ms": 0.88
+          },
+          {
+            "idx": 1,
+            "question": "Where is the milk?",
+            "target": "garden",
+            "stream_tokens": 33056,
+            "streaming_ans": "In the fridge",
+            "streaming_ok": false,
+            "rag_ans": "Lamoo",
+            "rag_ok": false,
+            "rag_ms": 1.13
+          },
+          {
+            "idx": 2,
+            "question": "Where is the apple?",
+            "target": "bedroom",
+            "stream_tokens": 33108,
+            "streaming_ans": "Mary took it",
+            "streaming_ok": false,
+            "rag_ans": "Mary took the apple there.",
+            "rag_ok": false,
+            "rag_ms": 1.11
+          }
+        ]
+      }
+    },
+    "qa3": {
+      "4k": {
+        "n": 3,
+        "mean_stream_tokens": 3928,
+        "streaming_only_correct": 1,
+        "streaming_only_acc_pct": 33.3,
+        "streaming_rag_correct": 1,
+        "streaming_rag_acc_pct": 33.3,
+        "mean_rag_ms": 1.28,
+        "details": [
+          {
+            "idx": 0,
+            "question": "Where was the football before the garden?",
+            "target": "kitchen",
+            "stream_tokens": 3897,
+            "streaming_ans": "the office",
+            "streaming_ok": false,
+            "rag_ans": "bathroom",
+            "rag_ok": false,
+            "rag_ms": 1.3
+          },
+          {
+            "idx": 1,
+            "question": "Where was the apple before the kitchen?",
+            "target": "bathroom",
+            "stream_tokens": 3936,
+            "streaming_ans": "Garden",
+            "streaming_ok": false,
+            "rag_ans": "table",
+            "rag_ok": false,
+            "rag_ms": 1.7
+          },
+          {
+            "idx": 2,
+            "question": "Where was the apple before the garden?",
+            "target": "kitchen",
+            "stream_tokens": 3953,
+            "streaming_ans": "kitchen",
+            "streaming_ok": true,
+            "rag_ans": "kitchen",
+            "rag_ok": true,
+            "rag_ms": 0.83
+          }
+        ]
+      },
+      "16k": {
+        "n": 3,
+        "mean_stream_tokens": 15865,
+        "streaming_only_correct": 1,
+        "streaming_only_acc_pct": 33.3,
+        "streaming_rag_correct": 0,
+        "streaming_rag_acc_pct": 0.0,
+        "mean_rag_ms": 1.18,
+        "details": [
+          {
+            "idx": 0,
+            "question": "Where was the football before the garden?",
+            "target": "kitchen",
+            "stream_tokens": 16470,
+            "streaming_ans": "kitchen",
+            "streaming_ok": true,
+            "rag_ans": "bedroom",
+            "rag_ok": false,
+            "rag_ms": 1.17
+          },
+          {
+            "idx": 1,
+            "question": "Where was the apple before the kitchen?",
+            "target": "bathroom",
+            "stream_tokens": 14772,
+            "streaming_ans": "the garden",
+            "streaming_ok": false,
+            "rag_ans": "cave",
+            "rag_ok": false,
+            "rag_ms": 1.05
+          },
+          {
+            "idx": 2,
+            "question": "Where was the apple before the garden?",
+            "target": "kitchen",
+            "stream_tokens": 16354,
+            "streaming_ans": "bedroom",
+            "streaming_ok": false,
+            "rag_ans": "Daniel's pillow",
+            "rag_ok": false,
+            "rag_ms": 1.31
+          }
+        ]
+      },
+      "32k": {
+        "n": 3,
+        "mean_stream_tokens": 32803,
+        "streaming_only_correct": 2,
+        "streaming_only_acc_pct": 66.7,
+        "streaming_rag_correct": 0,
+        "streaming_rag_acc_pct": 0.0,
+        "mean_rag_ms": 1.37,
+        "details": [
+          {
+            "idx": 0,
+            "question": "Where was the football before the garden?",
+            "target": "kitchen",
+            "stream_tokens": 31959,
+            "streaming_ans": "kitchen",
+            "streaming_ok": true,
+            "rag_ans": "bathroom",
+            "rag_ok": false,
+            "rag_ms": 1.14
+          },
+          {
+            "idx": 1,
+            "question": "Where was the apple before the kitchen?",
+            "target": "bathroom",
+            "stream_tokens": 33152,
+            "streaming_ans": "bathroom",
+            "streaming_ok": true,
+            "rag_ans": "The hallway",
+            "rag_ok": false,
+            "rag_ms": 1.49
+          },
+          {
+            "idx": 2,
+            "question": "Where was the apple before the garden?",
+            "target": "kitchen",
+            "stream_tokens": 33299,
+            "streaming_ans": "the bedroom",
+            "streaming_ok": false,
+            "rag_ans": "Daniel's hand",
+            "rag_ok": false,
+            "rag_ms": 1.47
+          }
+        ]
+      }
+    }
+  },
+  "longmemeval_s": {
+    "n_items": 30,
+    "streaming_only_correct": 3,
+    "streaming_only_acc_pct": 10.0,
+    "streaming_rag_correct": 18,
+    "streaming_rag_acc_pct": 60.0,
+    "mean_index_ms": 48.2,
+    "mean_rag_ms": 3.21,
+    "by_category": {
+      "knowledge-update": {
+        "n": 5,
+        "streaming_only_acc_pct": 40.0,
+        "streaming_rag_acc_pct": 60.0
+      },
+      "multi-session": {
+        "n": 5,
+        "streaming_only_acc_pct": 0.0,
+        "streaming_rag_acc_pct": 20.0
+      },
+      "single-session-assistant": {
+        "n": 5,
+        "streaming_only_acc_pct": 20.0,
+        "streaming_rag_acc_pct": 80.0
+      },
+      "single-session-preference": {
+        "n": 5,
+        "streaming_only_acc_pct": 0.0,
+        "streaming_rag_acc_pct": 20.0
+      },
+      "single-session-user": {
+        "n": 5,
+        "streaming_only_acc_pct": 0.0,
+        "streaming_rag_acc_pct": 100.0
+      },
+      "temporal-reasoning": {
+        "n": 5,
+        "streaming_only_acc_pct": 0.0,
+        "streaming_rag_acc_pct": 80.0
+      }
+    },
+    "records": [
+      {
+        "question_id": "6a1eabeb",
+        "question_type": "knowledge-update",
+        "n_sessions": 40,
+        "question": "What was my personal best time in the charity 5K run?",
+        "ground_truth": "25 minutes and 50 seconds (or 25:50)",
+        "streaming_ans": "Your personal best time in the charity 5K run is 25:50.",
+        "streaming_ok": true,
+        "streaming_grade": "local_judge:YES",
+        "rag_ans": "Your personal best time in the charity 5K run is 27:12.",
+        "rag_ok": false,
+        "rag_grade": "local_judge:NO",
+        "index_ms": 39.7,
+        "rag_ms": 2.73
+      },
+      {
+        "question_id": "6aeb4375",
+        "question_type": "knowledge-update",
+        "n_sessions": 47,
+        "question": "How many Korean restaurants have I tried in my city?",
+        "ground_truth": "four",
+        "streaming_ans": "You have tried four different Korean restaurants in your city.",
+        "streaming_ok": true,
+        "streaming_grade": "exact_match",
+        "rag_ans": "You have tried four different Korean restaurants in your city.",
+        "rag_ok": true,
+        "rag_grade": "exact_match",
+        "index_ms": 57.0,
+        "rag_ms": 1.59
+      },
+      {
+        "question_id": "830ce83f",
+        "question_type": "knowledge-update",
+        "n_sessions": 47,
+        "question": "Where did Rachel move to after her recent relocation?",
+        "ground_truth": "the suburbs",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "Rachel moved back to the suburbs after her recent relocation.",
+        "rag_ok": true,
+        "rag_grade": "exact_match",
+        "index_ms": 49.5,
+        "rag_ms": 1.95
+      },
+      {
+        "question_id": "852ce960",
+        "question_type": "knowledge-update",
+        "n_sessions": 39,
+        "question": "What was the amount I was pre-approved for when I got my mortgage from Wells Fargo?",
+        "ground_truth": "$400,000",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "You were pre-approved for $350,000 from Wells Fargo.",
+        "rag_ok": false,
+        "rag_grade": "local_judge:NO",
+        "index_ms": 44.1,
+        "rag_ms": 1.97
+      },
+      {
+        "question_id": "945e3d21",
+        "question_type": "knowledge-update",
+        "n_sessions": 48,
+        "question": "How often do I attend yoga classes to help with my anxiety?",
+        "ground_truth": "Three times a week.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "You attend yoga classes three times a week, which has helped you feel more grounded and centered.",
+        "rag_ok": true,
+        "rag_grade": "local_judge:YES",
+        "index_ms": 48.9,
+        "rag_ms": 4.45
+      },
+      {
+        "question_id": "0a995998",
+        "question_type": "multi-session",
+        "n_sessions": 44,
+        "question": "How many items of clothing do I need to pick up or return from a store?",
+        "ground_truth": 3,
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "You need to pick up a pair of new boots from Zara and return the old pair. You also need to pick up your dry cleaning for a navy blue blazer.",
+        "rag_ok": false,
+        "rag_grade": "local_judge:NO",
+        "index_ms": 42.2,
+        "rag_ms": 3.8
+      },
+      {
+        "question_id": "6d550036",
+        "question_type": "multi-session",
+        "n_sessions": 47,
+        "question": "How many projects have I led or am currently leading?",
+        "ground_truth": 2,
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "Based on your history, you have led or are currently leading **two** projects: a water project in Nigeria and a software engineering project where you lead a team of five engineers.",
+        "rag_ok": true,
+        "rag_grade": "local_judge:YES",
+        "index_ms": 51.9,
+        "rag_ms": 3.68
+      },
+      {
+        "question_id": "gpt4_59c863d7",
+        "question_type": "multi-session",
+        "n_sessions": 47,
+        "question": "How many model kits have I worked on or bought?",
+        "ground_truth": "I have worked on or bought five model kits. The scales of the models are: Revell F-15 Eagle (scale not mentioned), Tamiya 1/48 scale Spitfire Mk.V, 1/16 scale German Tiger I tank, 1/72 scale B-29 bomber, and 1/24 scale '69 Camaro.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "Based on your history, you have worked on or bought **4** model kits: a 1/72 scale B-29 bomber, a 1/24 scale '69 Camaro, a Revell F-15 Eagle, and a Tamiya 1/48 scale Spit",
+        "rag_ok": false,
+        "rag_grade": "local_judge:NO",
+        "index_ms": 41.1,
+        "rag_ms": 3.37
+      },
+      {
+        "question_id": "b5ef892d",
+        "question_type": "multi-session",
+        "n_sessions": 52,
+        "question": "How many days did I spend on camping trips in the United States this year?",
+        "ground_truth": "8 days.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "Based on your history, you spent a total of 15 days on camping trips in the United States this year: 7 days in Utah (February), 5 days in Yellowstone (last month), and 3 days in Big Sur (early April).",
+        "rag_ok": false,
+        "rag_grade": "local_judge:NO",
+        "index_ms": 47.1,
+        "rag_ms": 2.73
+      },
+      {
+        "question_id": "e831120c",
+        "question_type": "multi-session",
+        "n_sessions": 47,
+        "question": "How many weeks did it take me to watch all the Marvel Cinematic Universe movies and the main Star Wars films?",
+        "ground_truth": "3.5 weeks",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "It took you about 2 weeks to watch all 22 Marvel Cinematic Universe movies, and approximately 1.5 weeks (a week and a half) to watch the main Star Wars films.",
+        "rag_ok": false,
+        "rag_grade": "local_judge:NO",
+        "index_ms": 41.4,
+        "rag_ms": 1.96
+      },
+      {
+        "question_id": "7161e7e2",
+        "question_type": "single-session-assistant",
+        "n_sessions": 48,
+        "question": "I'm checking our previous chat about the shift rotation sheet for GM social media agents. Can you remind me what was the rotation for Admon on a Sunday?",
+        "ground_truth": "Admon was assigned to the 8 am - 4 pm (Day Shift) on Sundays.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "On Sunday, Admon works the 8 am to 4 pm shift.",
+        "rag_ok": true,
+        "rag_grade": "local_judge:YES",
+        "index_ms": 53.2,
+        "rag_ms": 3.47
+      },
+      {
+        "question_id": "c4f10528",
+        "question_type": "single-session-assistant",
+        "n_sessions": 44,
+        "question": "I'm planning to visit Bandung again and I was wondering if you could remind me of the name of that restaurant in Cihampelas Walk that serves a great Nasi Goreng?",
+        "ground_truth": "Miss Bee Providore",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "The restaurant in Cihampelas Walk that serves a great Nasi Goreng is **Miss Bee Providore**. Their signature dish, \"Miss Bee's Nasi Goreng,\" is a must-try for visitors.",
+        "rag_ok": true,
+        "rag_grade": "exact_match",
+        "index_ms": 43.2,
+        "rag_ms": 4.91
+      },
+      {
+        "question_id": "89527b6b",
+        "question_type": "single-session-assistant",
+        "n_sessions": 45,
+        "question": "I'm going back to our previous conversation about the children's book on dinosaurs. Can you remind me what color was the scaly body of the Plesiosaur in the image?",
+        "ground_truth": "The Plesiosaur had a blue scaly body.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "The provided conversation history does not mention the color of the Plesiosaur's scaly body in the children's book description. Not mentioned in your history.",
+        "rag_ok": false,
+        "rag_grade": "local_judge:NO",
+        "index_ms": 51.1,
+        "rag_ms": 5.76
+      },
+      {
+        "question_id": "e9327a54",
+        "question_type": "single-session-assistant",
+        "n_sessions": 50,
+        "question": "I'm planning to revisit Orlando. I was wondering if you could remind me of that unique dessert shop with the giant milkshakes we talked about last time?",
+        "ground_truth": "The Sugar Factory at Icon Park.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "The unique dessert shop with giant milkshakes is **The Sugar Factory**, located at Icon Park. You can also try **Kelly's Homemade Ice Cream** in Orlando for unique flavors like Banana Cream Pie and Strawberry Jalapeno.",
+        "rag_ok": true,
+        "rag_grade": "local_judge:YES",
+        "index_ms": 49.2,
+        "rag_ms": 5.45
+      },
+      {
+        "question_id": "4c36ccef",
+        "question_type": "single-session-assistant",
+        "n_sessions": 49,
+        "question": "Can you remind me of the name of the romantic Italian restaurant in Rome you recommended for dinner?",
+        "ground_truth": "Roscioli",
+        "streaming_ans": "The romantic Italian restaurant I recommended for dinner in Rome is Roscioli. I also mentioned that it features a cozy, intimate atmosphere with soft lighting and an excellent wine list.",
+        "streaming_ok": true,
+        "streaming_grade": "exact_match",
+        "rag_ans": "The romantic Italian restaurant in Rome I recommended is **Roscioli**. It is noted for its cozy, intimate atmosphere, excellent service, and high-quality ingredients.",
+        "rag_ok": true,
+        "rag_grade": "exact_match",
+        "index_ms": 50.4,
+        "rag_ms": 1.63
+      },
+      {
+        "question_id": "8a2466db",
+        "question_type": "single-session-preference",
+        "n_sessions": 50,
+        "question": "Can you recommend some resources where I can learn more about video editing?",
+        "ground_truth": "The user would prefer responses that suggest resources specifically tailored to Adobe Premiere Pro, especially those that delve into its advanced settings. They might not prefer general video editing resources or resources related to other video editing software.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "Yes, you can learn more about video editing by exploring advanced settings in Adobe Premiere Pro, such as mastering the Timeline Panel, managing the Render Cache, and utilizing the Lumetri Color Panel. Additionally, since you've already checked out music blogs and podcasts, you might find similar resources for video editing tutorials or community forums.",
+        "rag_ok": true,
+        "rag_grade": "local_judge:YES",
+        "index_ms": 52.9,
+        "rag_ms": 2.38
+      },
+      {
+        "question_id": "06878be2",
+        "question_type": "single-session-preference",
+        "n_sessions": 48,
+        "question": "Can you suggest some accessories that would complement my current photography setup?",
+        "ground_truth": "The user would prefer suggestions of Sony-compatible accessories or high-quality photography gear that can enhance their photography experience. They may not prefer suggestions of other brands' equipment or low-quality gear.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "Based on your previous interest in the Godox V1 flash, accessories like a Godox V1 Hard Case, Nanuk 915 case, or Pelican 1060 case would provide excellent protection. Additionally, a padded camera bag or a dedicated flash pouch would complement your setup for safe transport.",
+        "rag_ok": false,
+        "rag_grade": "local_judge:NO",
+        "index_ms": 43.7,
+        "rag_ms": 4.65
+      },
+      {
+        "question_id": "75832dbd",
+        "question_type": "single-session-preference",
+        "n_sessions": 48,
+        "question": "Can you recommend some recent publications or conferences that I might find interesting?",
+        "ground_truth": "The user would prefer suggestions related to recent research papers, articles, or conferences that focus on artificial intelligence in healthcare, particularly those that involve deep learning for medical image analysis. They would not be interested in general AI topics or those unrelated to healthcare.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "Not mentioned in your history.",
+        "rag_ok": false,
+        "rag_grade": "local_judge:NO",
+        "index_ms": 44.4,
+        "rag_ms": 3.6
+      },
+      {
+        "question_id": "0edc2aef",
+        "question_type": "single-session-preference",
+        "n_sessions": 46,
+        "question": "Can you suggest a hotel for my upcoming trip to Miami?",
+        "ground_truth": "The user would prefer suggestions of hotels in Miami that offer great views, possibly of the ocean or the city skyline, and have unique features such as a rooftop pool or a hot tub on the balcony. They may not prefer suggestions of basic or budget hotels without these features.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "Not mentioned in your history.",
+        "rag_ok": false,
+        "rag_grade": "local_judge:NO",
+        "index_ms": 43.9,
+        "rag_ms": 1.65
+      },
+      {
+        "question_id": "35a27287",
+        "question_type": "single-session-preference",
+        "n_sessions": 51,
+        "question": "Can you recommend some interesting cultural events happening around me this weekend?",
+        "ground_truth": "The user would prefer responses that suggest cultural events where they can practice their language skills, particularly Spanish and French. They would also appreciate if the event has a focus on language learning resources. They would not prefer events that do not provide opportunities for language practice or cultural exchange.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "I don't have access to your location, so I cannot recommend specific cultural events happening near you this weekend. You can find local events by searching platforms like Eventbrite or Meetup using keywords such as \"cultural festival\" or \"language exchange.\"",
+        "rag_ok": false,
+        "rag_grade": "local_judge:NO",
+        "index_ms": 50.9,
+        "rag_ms": 1.82
+      },
+      {
+        "question_id": "e47becba",
+        "question_type": "single-session-user",
+        "n_sessions": 53,
+        "question": "What degree did I graduate with?",
+        "ground_truth": "Business Administration",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "You graduated with a degree in Business Administration.",
+        "rag_ok": true,
+        "rag_grade": "exact_match",
+        "index_ms": 49.3,
+        "rag_ms": 1.53
+      },
+      {
+        "question_id": "118b2229",
+        "question_type": "single-session-user",
+        "n_sessions": 45,
+        "question": "How long is my daily commute to work?",
+        "ground_truth": "45 minutes each way",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "Your daily commute to work takes 45 minutes each way.",
+        "rag_ok": true,
+        "rag_grade": "exact_match",
+        "index_ms": 43.9,
+        "rag_ms": 2.76
+      },
+      {
+        "question_id": "51a45a95",
+        "question_type": "single-session-user",
+        "n_sessions": 50,
+        "question": "Where did I redeem a $5 coupon on coffee creamer?",
+        "ground_truth": "Target",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "You redeemed the $5 coupon on coffee creamer at Target.",
+        "rag_ok": true,
+        "rag_grade": "exact_match",
+        "index_ms": 50.7,
+        "rag_ms": 0.82
+      },
+      {
+        "question_id": "58bf7951",
+        "question_type": "single-session-user",
+        "n_sessions": 57,
+        "question": "What play did I attend at the local community theater?",
+        "ground_truth": "The Glass Menagerie",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "You attended a production of *The Glass Menagerie* at the local community theater.",
+        "rag_ok": true,
+        "rag_grade": "exact_match",
+        "index_ms": 55.5,
+        "rag_ms": 3.88
+      },
+      {
+        "question_id": "1e043500",
+        "question_type": "single-session-user",
+        "n_sessions": 50,
+        "question": "What is the name of the playlist I created on Spotify?",
+        "ground_truth": "Summer Vibes",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "The name of the playlist you created on Spotify is \"Summer Vibes.\"",
+        "rag_ok": true,
+        "rag_grade": "exact_match",
+        "index_ms": 57.3,
+        "rag_ms": 3.46
+      },
+      {
+        "question_id": "gpt4_59149c77",
+        "question_type": "temporal-reasoning",
+        "n_sessions": 48,
+        "question": "How many days passed between my visit to the Museum of Modern Art (MoMA) and the 'Ancient Civilizations' exhibit at the Metropolitan Museum of Art?",
+        "ground_truth": "7 days. 8 days (including the last day) is also acceptable.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "Based on your conversation history, you visited the Museum of Modern Art on **January 8, 2023**, and attended the 'Ancient Civilizations' exhibit at the Metropolitan Museum of Art on **January 15, 2023**. Therefore, **7 days** passed between these two",
+        "rag_ok": true,
+        "rag_grade": "local_judge:YES",
+        "index_ms": 45.1,
+        "rag_ms": 3.67
+      },
+      {
+        "question_id": "gpt4_f49edff3",
+        "question_type": "temporal-reasoning",
+        "n_sessions": 47,
+        "question": "Which three events happened in the order from first to last: the day I helped my friend prepare the nursery, the day I helped my cousin pick out stuff for her baby shower, and the day I ordered a customized phone case for my friend's birthday?",
+        "ground_truth": "First, I helped my friend prepare the nursery, then I helped my cousin pick out stuff for her baby shower, and lastly, I ordered a customized phone case for my friend's birthday.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "You helped your friend prepare the nursery on February 5, 2023, which was the first event. You then helped your cousin pick out baby shower items on February 10, 2023. Finally, you ordered the customized phone case on February 20, 202",
+        "rag_ok": false,
+        "rag_grade": "local_judge:NO",
+        "index_ms": 51.2,
+        "rag_ms": 2.72
+      },
+      {
+        "question_id": "71017276",
+        "question_type": "temporal-reasoning",
+        "n_sessions": 49,
+        "question": "How many weeks ago did I meet up with my aunt and receive the crystal chandelier?",
+        "ground_truth": 4,
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "You received the crystal chandelier from your aunt on March 4, 2023, which was 28 days ago (approximately 4 weeks).",
+        "rag_ok": true,
+        "rag_grade": "exact_match",
+        "index_ms": 51.0,
+        "rag_ms": 2.96
+      },
+      {
+        "question_id": "b46e15ed",
+        "question_type": "temporal-reasoning",
+        "n_sessions": 46,
+        "question": "How many months have passed since I participated in two charity events in a row, on consecutive days?",
+        "ground_truth": 2,
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "Based on your conversation history, you participated in the \"24-Hour Bike Ride\" charity event on February 14, 2023, and the \"Walk for Hunger\" event on March 19, 2023. Therefore, **one month** has passed since you participated in",
+        "rag_ok": true,
+        "rag_grade": "exact_match",
+        "index_ms": 45.0,
+        "rag_ms": 5.83
+      },
+      {
+        "question_id": "gpt4_fa19884c",
+        "question_type": "temporal-reasoning",
+        "n_sessions": 46,
+        "question": "How many days passed between the day I started playing along to my favorite songs on my old keyboard and the day I discovered a bluegrass band?",
+        "ground_truth": "6 days. 7 days (including the last day) is also acceptable.",
+        "streaming_ans": "Not mentioned in your history.",
+        "streaming_ok": false,
+        "streaming_grade": "local_judge:NO",
+        "rag_ans": "You started playing along to your favorite songs on your old keyboard on March 25, 2023, and discovered the bluegrass band on March 31, 2023. Therefore, **6 days** passed between those two events.",
+        "rag_ok": true,
+        "rag_grade": "local_judge:YES",
+        "index_ms": 51.2,
+        "rag_ms": 5.16
+      }
+    ]
+  }
+}

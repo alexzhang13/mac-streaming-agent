@@ -9,31 +9,33 @@ struct ContentView: View {
             Rectangle()
                 .fill(Theme.stroke)
                 .frame(height: 1)
-            HStack(alignment: .top, spacing: 0) {
-                ScrollView {
-                    instruments
-                        .padding(20)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            GeometryReader { proxy in
+                let sidebar = min(420, max(300, proxy.size.width * 0.34))
+                HStack(alignment: .top, spacing: 0) {
+                    ScrollView {
+                        statistics
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(width: max(proxy.size.width - sidebar - 1, 0), height: proxy.size.height)
 
-                Rectangle()
-                    .fill(Theme.stroke)
-                    .frame(width: 1)
+                    Rectangle()
+                        .fill(Theme.stroke)
+                        .frame(width: 1, height: proxy.size.height)
 
-                ScrollView {
-                    controls
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ScrollView {
+                        controls
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(width: sidebar, height: proxy.size.height)
+                    .background(Color.white.opacity(0.025))
                 }
-                .frame(width: 340, alignment: .top)
-                .frame(maxHeight: .infinity)
-                .background(Color.white.opacity(0.025))
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .foregroundStyle(Theme.text)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 1100, minHeight: 700)
+        .foregroundStyle(Theme.text)
         .background(Theme.bg)
         .preferredColorScheme(.dark)
     }
@@ -48,13 +50,20 @@ struct ContentView: View {
                     .foregroundStyle(Theme.muted)
             }
             Spacer()
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(model.anyLoad ? Theme.warn : Theme.good)
-                    .frame(width: 7, height: 7)
-                Text(model.loadSummary)
-                    .font(.system(size: 12))
+            VStack(alignment: .trailing, spacing: 2) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(condition.tint)
+                        .frame(width: 7, height: 7)
+                    Text(condition.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(condition.tint)
+                }
+                Text(condition.detail)
+                    .font(.system(size: 11))
                     .foregroundStyle(Theme.muted)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(2)
             }
             Button("Stop all") { model.stopAll() }
                 .keyboardShortcut(".", modifiers: .command)
@@ -66,183 +75,449 @@ struct ContentView: View {
         .padding(.vertical, 14)
     }
 
-    private var instruments: some View {
+    private var statistics: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let error = model.reading.error {
                 Text(error)
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.bad)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(alignment: .top, spacing: 14) {
-                pressureCard
-                reclamationCard
-            }
-            HStack(alignment: .top, spacing: 14) {
-                gpuCard
-                bandwidthCard
-            }
-            cpuCard
-            contextGrid
-        }
-    }
 
-    private var pressureCard: some View {
-        Panel(rank: "1", title: "Memory pressure", api: "DispatchSource · kern.memorystatus_vm_pressure_level", tint: pressureTint) {
-            Text(model.reading.pressureName)
-                .font(.system(size: 28, weight: .medium, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(pressureTint)
-            Text(pressureDetail)
+            if condition.level != .quiet {
+                Text(condition.reason)
+                    .font(.system(size: 13))
+                    .foregroundStyle(condition.tint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(condition.tint.opacity(0.12)))
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                cpuHeadline
+                memoryHeadline
+            }
+            batteryHeadline
+
+            processBlock(
+                title: "Using the CPU",
+                empty: "No process is above 8% of one core.",
+                processes: model.reading.busy,
+                emphasizeCPU: true
+            )
+            processBlock(
+                title: "Using memory",
+                empty: "No process is above 64 MB.",
+                processes: model.reading.largest,
+                emphasizeCPU: false
+            )
+            appBlock
+
+            sectionLabel("The rest of the sample")
+            stat("Pressure", model.reading.pressureName, pressureDetail, tint: pressureTint)
+            stat("Free list", Format.bytes(model.reading.freeBytes), "Not Activity Monitor's free memory. macOS keeps this list small.")
+            stat("Inactive", Format.bytes(model.reading.inactiveBytes), "Reclaimable pages")
+            stat("Compressing", optionalRate(model.reading.compressionBytesPerSecond), "Bytes compressed per second")
+            stat("Decompressing", optionalRate(model.reading.decompressionBytesPerSecond), "Bytes decompressed per second")
+            stat("Swap out", optionalRate(model.reading.swapOutBytesPerSecond), "Bytes swapped out per second")
+            stat("Swap in", optionalRate(model.reading.swapInBytesPerSecond), "Bytes swapped in per second")
+            stat("Page out", optionalRate(model.reading.pageOutBytesPerSecond), "Bytes paged out per second")
+            stat("Page in", optionalRate(model.reading.pageInBytesPerSecond), "Bytes paged in per second")
+            stat("This app", model.reading.footprintBytes.map(Format.bytes) ?? "—", "Profiler footprint. The tasks on the right are off until you start them.")
+            stat(
+                "Thermal state",
+                Format.thermal(model.reading.thermal),
+                "Nominal means macOS is not throttling. The fans can already be on. Fan speed is not in this API.",
+                tint: thermalTint
+            )
+            stat("GPU wait", model.gpuSchedule.map(Format.duration) ?? "—", "1 MB probe, commit to GPU start. Not system GPU use.")
+            stat("GPU run", model.gpuExecute.map(Format.duration) ?? "—", "\(model.gpuStatus) · \(model.gpuSampleAge)")
+            Toggle("Keep the 1 MB probe running", isOn: Binding(get: { model.probeEnabled }, set: { model.probeEnabled = $0 }))
+                .toggleStyle(.switch)
                 .font(.system(size: 12))
+            stat(
+                "GPU bandwidth",
+                model.bandwidthBytesPerSecond.map { Format.gigabytesPerSecond($0) } ?? "—",
+                model.bandwidthNote,
+                tint: Theme.gpu
+            )
+            CounterPopover(summary: model.counterSummary)
+            stat(
+                "Power",
+                model.reading.lowPower ? "Low Power Mode" : "Normal",
+                model.reading.powerSource,
+                tint: model.reading.lowPower ? Theme.warn : Theme.good
+            )
+            stat(
+                "Frontmost",
+                model.reading.frontmostName,
+                model.reading.frontmostBundleID.isEmpty ? "No bundle id" : model.reading.frontmostBundleID
+            )
+            stat("Idle", Format.idle(model.reading.idleSeconds), "Shortest of mouse, key, and scroll")
+            if model.reading.splitCores {
+                stat("Performance cores", model.reading.cpuPerformance.map(Format.percent) ?? "—", "Assumes the first cores are the performance cores")
+                stat("Efficiency cores", model.reading.cpuEfficiency.map(Format.percent) ?? "—", "The last group, if that order is right")
+            }
+        }
+    }
+
+    private var cpuHeadline: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("CPU")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+            Text(model.reading.cpuTotal.map(Format.percent) ?? "—")
+                .font(.system(size: 36, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(cpuTint)
+            Text("right now, across \(model.machine.coreCount) cores")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.muted)
+            Meter(fraction: model.reading.cpuTotal ?? 0, tint: cpuTint)
+            Text(loadText)
+                .font(.system(size: 13, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(loadTint)
+            Text("load, 1 / 5 / 15 min. Above \(model.machine.coreCount) means more work than cores.")
+                .font(.system(size: 11))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            Sparkline(values: model.pressureHistory, color: pressureTint)
-            Text("Free list \(Format.bytes(model.reading.freeBytes)) · inactive \(Format.bytes(model.reading.inactiveBytes)). macOS keeps the free list small. Pressure is the kernel's own level.")
+            CoreChart(cores: model.reading.cores, performanceCount: model.reading.performanceCount)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+    }
+
+    private var memoryHeadline: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Memory used")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+            Text(Format.bytes(model.reading.usedBytes))
+                .font(.system(size: 36, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(memoryTint)
+            Text("of \(Format.bytes(model.machine.memoryBytes)) · same total as Activity Monitor")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            Meter(fraction: memoryFraction, tint: memoryTint)
+            memoryLine("App", model.reading.appBytes)
+            memoryLine("Wired", model.reading.wiredBytes)
+            memoryLine("Compressed", model.reading.compressorBytes)
+            memoryLine("Cached files", model.reading.cachedBytes)
+            HStack {
+                Text("Swap")
+                    .foregroundStyle(Theme.muted)
+                Spacer()
+                Text("\(Format.bytes(model.reading.swapFileUsed)) of \(Format.bytes(model.reading.swapFileTotal))")
+                    .foregroundStyle(swapTint)
+            }
+            .font(.system(size: 12, design: .rounded))
+            .monospacedDigit()
+            if let rate = model.reading.compressionBytesPerSecond, rate >= 50 * 1024 * 1024 {
+                HStack {
+                    Text("Compressing")
+                        .foregroundStyle(Theme.muted)
+                    Spacer()
+                    Text(Format.rate(rate))
+                        .foregroundStyle(rate >= 500 * 1024 * 1024 ? Theme.bad : Theme.warn)
+                }
+                .font(.system(size: 12, design: .rounded))
+                .monospacedDigit()
+            }
+            Text("App + wired + compressed. Cached files are available and are not part of the total.")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
     }
 
-    private var reclamationCard: some View {
-        Panel(rank: "2", title: "Swap and compression", api: "host_statistics64", tint: Theme.warn) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(optionalRate(model.reading.compressionBytesPerSecond))
-                        .font(.system(size: 28, weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                    Text("compressed")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.muted)
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(optionalRate(model.reading.decompressionBytesPerSecond))
-                        .font(.system(size: 16, weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                    Text("decompressed")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.muted)
+    private var batteryHeadline: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Battery")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(model.reading.batteryPercent.map { String(format: "%.0f%%", $0.rounded()) } ?? "—")
+                    .font(.system(size: 36, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(batteryTint)
+                Text(model.reading.batteryState)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(batteryTint)
+            }
+            Meter(fraction: (model.reading.batteryPercent ?? 0) / 100, tint: batteryTint)
+            Text(batteryDetail)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+            if let minutes = model.reading.batteryMinutesRemaining, minutes > 0 {
+                Text("macOS estimates \(remaining(minutes)) left at the present draw.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+    }
+
+    private var batteryDetail: String {
+        guard model.reading.batteryPercent != nil else {
+            return "No battery reading."
+        }
+        guard let rate = model.reading.batteryDrainPerHour, let window = model.reading.batteryWindowSeconds else {
+            return "Watching the percentage. A rate shows up once the level has moved, or stayed put for about a minute."
+        }
+        let changed = rate * window / 3600
+        if abs(changed) < 0.5 {
+            return "Still \(model.reading.batteryState.lowercased()) at this percentage for \(Format.idle(window)). The gauge moves in whole percents."
+        }
+        let direction = changed > 0 ? "Down" : "Up"
+        let perHour = abs(rate)
+        return "\(direction) \(String(format: "%.1f", abs(changed)))% in \(Format.idle(window)) · about \(String(format: "%.0f", perHour))% per hour."
+    }
+
+    private var batteryTint: Color {
+        guard model.reading.batteryState == "Discharging", let rate = model.reading.batteryDrainPerHour else {
+            return model.reading.batteryState == "Charging" ? Theme.good : Theme.text
+        }
+        if rate >= 30 { return Theme.bad }
+        if rate >= 15 { return Theme.warn }
+        return Theme.text
+    }
+
+    private func remaining(_ minutes: Int) -> String {
+        let hours = minutes / 60
+        let mins = minutes % 60
+        if hours > 0 { return "\(hours)h \(mins)m" }
+        return "\(mins)m"
+    }
+
+    private var appBlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Memory by application")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+            Text("Helpers inside one app are added together. Python launched from this repo is McJarvis.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if model.reading.apps.isEmpty {
+                Text("No application is above 16 MB.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.muted)
+            } else {
+                ForEach(model.reading.apps) { app in
+                    HStack(spacing: 10) {
+                        Text(app.name)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(Format.bytes(app.footprintBytes))
+                            .frame(width: 72, alignment: .trailing)
+                        Text(Format.percent(app.fractionOfOneCore))
+                            .frame(width: 52, alignment: .trailing)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .font(.system(size: 12, design: .rounded))
+                    .monospacedDigit()
                 }
             }
-            Sparkline(values: model.compressionHistory, color: Theme.warn)
-            rateGrid
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
     }
 
-    private var rateGrid: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            labeledRate("Swap out", model.reading.swapOutBytesPerSecond)
-            labeledRate("Swap in", model.reading.swapInBytesPerSecond)
-            labeledRate("Page out", model.reading.pageOutBytesPerSecond)
-            labeledRate("Page in", model.reading.pageInBytesPerSecond)
-            Text("Compressor \(Format.bytes(model.reading.compressorBytes)) · swap file \(Format.bytes(model.reading.swapFileUsed)) of \(Format.bytes(model.reading.swapFileTotal))")
-                .font(.system(size: 11))
+    private func processBlock(title: String, empty: String, processes: [BusyProcess], emphasizeCPU: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.muted)
-                .padding(.top, 4)
+            if processes.isEmpty {
+                Text(empty)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.muted)
+            } else {
+                ForEach(processes) { process in
+                    HStack(spacing: 10) {
+                        Text(process.name)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(Format.bytes(process.footprintBytes))
+                            .frame(width: 72, alignment: .trailing)
+                            .foregroundStyle(emphasizeCPU ? Theme.muted : Theme.text)
+                        Text(Format.percent(process.fractionOfOneCore))
+                            .frame(width: 52, alignment: .trailing)
+                            .foregroundStyle(emphasizeCPU && process.fractionOfOneCore >= 0.5 ? Theme.warn : Theme.muted)
+                    }
+                    .font(.system(size: 12, design: .rounded))
+                    .monospacedDigit()
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+    }
+
+    private func memoryLine(_ label: String, _ bytes: UInt64) -> some View {
+        HStack {
+            Text(label)
+                .foregroundStyle(Theme.muted)
+            Spacer()
+            Text(Format.bytes(bytes))
         }
         .font(.system(size: 12, design: .rounded))
         .monospacedDigit()
     }
 
-    private var gpuCard: some View {
-        Panel(rank: "3", title: "GPU timing", api: "MTLCommandBuffer GPUStartTime, GPUEndTime", tint: Theme.gpu) {
-            HStack(alignment: .firstTextBaseline, spacing: 18) {
-                metric(model.gpuSchedule.map(Format.duration) ?? "—", caption: "Wait")
-                metric(model.gpuExecute.map(Format.duration) ?? "—", caption: "Run")
-                Spacer()
-                Toggle("Probe", isOn: Binding(get: { model.probeEnabled }, set: { model.probeEnabled = $0 }))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .help("Submit a 1 MB copy twice a second")
+    private var loadText: String {
+        guard let one = model.reading.load1, let five = model.reading.load5, let fifteen = model.reading.load15 else {
+            return "—"
+        }
+        return String(format: "%.2f  /  %.2f  /  %.2f", one, five, fifteen)
+    }
+
+    private var loadTint: Color {
+        guard let one = model.reading.load1 else { return Theme.muted }
+        let cores = Double(max(model.machine.coreCount, 1))
+        if one >= cores || (model.reading.load15 ?? 0) >= cores { return Theme.bad }
+        if one >= cores * 0.4 { return Theme.warn }
+        return Theme.good
+    }
+
+    private var cpuTint: Color {
+        let value = model.reading.cpuTotal ?? 0
+        if value >= 0.7 { return Theme.bad }
+        if value >= 0.35 { return Theme.warn }
+        return Theme.text
+    }
+
+    private var memoryFraction: Double {
+        let total = Double(model.machine.memoryBytes)
+        guard total > 0 else { return 0 }
+        return min(Double(model.reading.usedBytes) / total, 1)
+    }
+
+    private var memoryTint: Color {
+        if memoryFraction >= 0.85 { return Theme.bad }
+        if memoryFraction >= 0.7 { return Theme.warn }
+        return Theme.text
+    }
+
+    private var swapTint: Color {
+        let total = Double(model.reading.swapFileTotal)
+        guard total > 0 else { return Theme.muted }
+        let fraction = Double(model.reading.swapFileUsed) / total
+        if fraction >= 0.85 { return Theme.bad }
+        if fraction >= 0.5 { return Theme.warn }
+        return Theme.muted
+    }
+
+    private var condition: Condition {
+        let cores = Double(max(model.machine.coreCount, 1))
+        let load1 = model.reading.load1 ?? 0
+        let load15 = model.reading.load15 ?? 0
+        let swapTotal = Double(model.reading.swapFileTotal)
+        let swapFraction = swapTotal > 0 ? Double(model.reading.swapFileUsed) / swapTotal : 0
+        let pressure = model.reading.pressureName
+        let cpu = model.reading.cpuTotal.map { "CPU \(Format.percent($0))" } ?? "CPU —"
+        let memory = "Memory \(Format.bytes(model.reading.usedBytes)) / \(Format.bytes(model.machine.memoryBytes))"
+        let cpuFraction = model.reading.cpuTotal ?? 0
+        let compressing = model.reading.compressionBytesPerSecond ?? 0
+        var reasons: [String] = []
+        if load15 >= cores {
+            reasons.append("15-minute load is \(String(format: "%.1f", load15)) on \(model.machine.coreCount) cores, so the Mac has been saturated. The fans follow that. Thermal state stays Nominal until macOS throttles.")
+        } else if load15 >= cores * 0.7 {
+            reasons.append("15-minute load is still \(String(format: "%.1f", load15)) on \(model.machine.coreCount) cores.")
+        }
+        if cpuFraction >= 0.25 {
+            reasons.append("CPU is \(Format.percent(cpuFraction)) across all cores right now.")
+        }
+        if swapFraction >= 0.5 {
+            reasons.append("Swap is \(Format.bytes(model.reading.swapFileUsed)) of \(Format.bytes(model.reading.swapFileTotal)).")
+        }
+        if compressing >= 50 * 1024 * 1024 {
+            reasons.append("Memory is compressing at \(Format.rate(compressing)).")
+        }
+        if let busiest = model.reading.busy.first, busiest.fractionOfOneCore >= 0.4 {
+            reasons.append("\(busiest.name) is at \(Format.percent(busiest.fractionOfOneCore)) of one core and \(Format.bytes(busiest.footprintBytes)).")
+        }
+        if pressure != "Normal" && pressure != "Unknown" {
+            reasons.append("Memory pressure is \(pressure).")
+        }
+        if model.anyLoad {
+            reasons.append("Profiler tasks are on: \(model.loadSummary).")
+        }
+        if model.reading.batteryState == "Discharging",
+           let rate = model.reading.batteryDrainPerHour, rate >= 20,
+           let window = model.reading.batteryWindowSeconds {
+            reasons.append("Battery is down about \(String(format: "%.0f", rate))% per hour over the last \(Format.idle(window)).")
+        }
+        let level: Strain
+        if load15 >= cores || cpuFraction >= 0.45 || swapFraction >= 0.75 || compressing >= 500 * 1024 * 1024 || pressure == "Urgent" || pressure == "Critical" {
+            level = .underLoad
+        } else if load15 >= cores * 0.7 || load1 >= cores * 0.25 || cpuFraction >= 0.2 || swapFraction >= 0.4 || memoryFraction >= 0.7 || (model.reading.batteryDrainPerHour ?? 0) >= 25 || pressure == "Warning" || model.anyLoad {
+            level = .busy
+        } else {
+            level = .quiet
+        }
+        return Condition(
+            level: level,
+            detail: "\(cpu) · \(memory)",
+            reason: reasons.isEmpty ? "CPU, memory, and the 15-minute load are all inside the quiet range." : reasons.joined(separator: " ")
+        )
+    }
+
+    private func stat(_ label: String, _ value: String, _ detail: String, tint: Color = Theme.text) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(label)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 160, alignment: .leading)
+                Text(value)
+                    .font(.system(size: 15, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(tint)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
             }
-            Sparkline(values: model.gpuWaitHistory, color: Theme.gpu)
-            Text("\(model.gpuStatus) · \(model.gpuSampleAge). Wait is commit to GPUStartTime. Run is GPUStartTime to GPUEndTime. This is our 1 MB probe, not a system-wide GPU counter.")
+            Text(detail)
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 172)
         }
+        .padding(.vertical, 7)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.card))
     }
 
-    private var bandwidthCard: some View {
-        Panel(rank: "4", title: "GPU bandwidth", api: "Metal counters · copy probe", tint: Theme.gpu) {
-            Text(model.bandwidthBytesPerSecond.map { Format.gigabytesPerSecond($0) } ?? "—")
-                .font(.system(size: 28, weight: .medium, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(Theme.gpu)
-            Text(model.bandwidthNote)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.muted)
-            Sparkline(values: model.bandwidthHistory, color: Theme.gpu)
-            CounterPopover(summary: model.counterSummary)
-        }
-    }
-
-    private var cpuCard: some View {
-        Panel(rank: "6", title: "CPU", api: "host_processor_info", tint: Theme.cpu) {
-            HStack(alignment: .firstTextBaseline, spacing: 16) {
-                metric(model.reading.cpuTotal.map(Format.percent) ?? "—", caption: "All")
-                if model.reading.splitCores {
-                    metric(model.reading.cpuPerformance.map(Format.percent) ?? "—", caption: "P")
-                    metric(model.reading.cpuEfficiency.map(Format.percent) ?? "—", caption: "E")
-                }
-                Spacer()
-            }
-            CoreChart(cores: model.reading.cores, performanceCount: model.reading.performanceCount)
-            Sparkline(values: model.cpuHistory, color: Theme.cpu)
-            Text("Tick deltas, so the first sample is blank. The P/E split assumes performance cores come first. A Background burn should light the last group if that order is right.")
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var contextGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
-            contextChip(
-                title: "Thermal",
-                api: "ProcessInfo.thermalState",
-                value: Format.thermal(model.reading.thermal),
-                tint: thermalTint
-            )
-            contextChip(
-                title: "Power",
-                api: "ProcessInfo.isLowPowerModeEnabled",
-                value: model.reading.lowPower ? "Low Power Mode" : "Normal",
-                detail: model.reading.powerSource,
-                tint: model.reading.lowPower ? Theme.warn : Theme.good
-            )
-            contextChip(
-                title: "Frontmost",
-                api: "NSWorkspace.frontmostApplication",
-                value: model.reading.frontmostName,
-                detail: model.reading.frontmostBundleID,
-                tint: Theme.text
-            )
-            contextChip(
-                title: "Idle",
-                api: "CGEventSource.secondsSinceLastEventType",
-                value: Format.idle(model.reading.idleSeconds),
-                tint: Theme.text
-            )
-        }
-    }
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 8) {
                 sectionLabel("Working rank")
-                Text("Nothing here has been shown to predict interference yet. This is the order worth watching while you add load. CPU percent is easy to read and easy to overrate.")
+                Text("Nothing here has been shown to predict interference yet. The header follows the whole Mac. These tasks stay off until you start them.")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 3) {
-                    rankLine("1", "Memory pressure")
-                    rankLine("2", "Compression and swap")
-                    rankLine("3", "GPU wait, then GPU run")
-                    rankLine("4", "GPU bandwidth")
-                    rankLine("5", "Thermal state, late")
-                    rankLine("6", "CPU use")
+                    rankLine("1", "15-minute load against the core count")
+                    rankLine("2", "Memory used, then swap")
+                    rankLine("3", "Memory pressure")
+                    rankLine("4", "GPU wait, then GPU run")
+                    rankLine("5", "Thermal state, which arrives late")
+                    rankLine("6", "Instant CPU percent")
                 }
                 .padding(.top, 2)
                 Text("Context, not load: frontmost app, idle time, Low Power Mode.")
@@ -274,12 +549,18 @@ struct ContentView: View {
                     value: Binding(get: { model.cpuDuty }, set: { model.setCPUDuty($0) }),
                     in: 0.1...1
                 )
-                Picker("QoS", selection: Binding(get: { model.cpuQoS }, set: { model.setCPUQoS($0) })) {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                     ForEach(CPUQoS.allCases) { qos in
-                        Text(qos.rawValue).tag(qos)
+                        Button { model.setCPUQoS(qos) } label: {
+                            Text(qos.rawValue)
+                                .font(.system(size: 12))
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(model.cpuQoS == qos ? Theme.cpu : Theme.muted)
                     }
                 }
-                .pickerStyle(.segmented)
                 actionButton(model.cpuRunning ? "Stop CPU" : "Start CPU", running: model.cpuRunning) {
                     model.toggleCPU()
                 }
@@ -403,7 +684,7 @@ struct ContentView: View {
 
     private var thermalTint: Color {
         switch model.reading.thermal {
-        case .nominal: return Theme.good
+        case .nominal: return Theme.muted
         case .fair: return Theme.warn
         case .serious, .critical: return Theme.bad
         @unknown default: return Theme.muted
@@ -414,50 +695,6 @@ struct ContentView: View {
         value.map(Format.rate) ?? "—"
     }
 
-    private func labeledRate(_ label: String, _ value: Double?) -> some View {
-        HStack {
-            Text(label)
-                .foregroundStyle(Theme.muted)
-            Spacer()
-            Text(optionalRate(value))
-        }
-    }
-
-    private func metric(_ value: String, caption: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value)
-                .font(.system(size: 28, weight: .medium, design: .rounded))
-                .monospacedDigit()
-            Text(caption)
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.muted)
-        }
-    }
-
-    private func contextChip(title: String, api: String, value: String, detail: String? = nil, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-            Text(api)
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(Theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(value)
-                .font(.system(size: 18, weight: .medium, design: .rounded))
-                .foregroundStyle(tint)
-                .fixedSize(horizontal: false, vertical: true)
-            if let detail, !detail.isEmpty {
-                Text(detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 108, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 1))
-    }
 
     private func sectionLabel(_ text: String) -> some View {
         Text(text.uppercased())
@@ -474,6 +711,7 @@ struct ContentView: View {
                 .frame(width: 14, alignment: .leading)
             Text(title)
                 .font(.system(size: 12))
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -501,68 +739,51 @@ struct ContentView: View {
     }
 }
 
-private struct Panel<Content: View>: View {
-    var rank: String
-    var title: String
-    var api: String
-    var tint: Color
-    @ViewBuilder var content: () -> Content
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(rank)
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(tint)
-                    .frame(width: 18, height: 18)
-                    .background(tint.opacity(0.16), in: Circle())
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(api)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(Theme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            content()
+
+private enum Strain {
+    case quiet, busy, underLoad
+
+    var title: String {
+        switch self {
+        case .quiet: return "Quiet"
+        case .busy: return "Busy"
+        case .underLoad: return "Under load"
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 1))
+    }
+
+    var tint: Color {
+        switch self {
+        case .quiet: return Theme.good
+        case .busy: return Theme.warn
+        case .underLoad: return Theme.bad
+        }
     }
 }
 
-private struct Sparkline: View {
-    var values: [Double]
-    var color: Color
+private struct Condition {
+    var level: Strain
+    var detail: String
+    var reason: String
+
+    var title: String { level.title }
+    var tint: Color { level.tint }
+}
+
+private struct Meter: View {
+    var fraction: Double
+    var tint: Color
 
     var body: some View {
-        Canvas { context, size in
-            let baseline = Path { path in
-                path.move(to: CGPoint(x: 0, y: size.height - 0.5))
-                path.addLine(to: CGPoint(x: size.width, y: size.height - 0.5))
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.08))
+                Capsule()
+                    .fill(tint)
+                    .frame(width: max(4, proxy.size.width * min(max(fraction, 0), 1)))
             }
-            context.stroke(baseline, with: .color(Color.white.opacity(0.08)), lineWidth: 1)
-            guard values.count >= 2 else { return }
-            let low = values.min() ?? 0
-            let high = values.max() ?? 0
-            let span = max(high - low, 1e-9)
-            var line = Path()
-            for (index, value) in values.enumerated() {
-                let x = size.width * CGFloat(index) / CGFloat(values.count - 1)
-                let y = size.height - 2 - (size.height - 4) * CGFloat((value - low) / span)
-                if index == 0 {
-                    line.move(to: CGPoint(x: x, y: y))
-                } else {
-                    line.addLine(to: CGPoint(x: x, y: y))
-                }
-            }
-            context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
         }
-        .frame(height: 36)
+        .frame(height: 8)
     }
 }
 

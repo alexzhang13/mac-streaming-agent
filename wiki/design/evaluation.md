@@ -1,8 +1,8 @@
 ---
 title: Evaluation
 type: design
-status: stub
-updated: 2026-11-26
+status: draft
+updated: 2026-11-29
 ---
 
 # Evaluation
@@ -11,24 +11,19 @@ This area is responsible for how we measure the system: the benchmarks that feed
 
 ## What we know
 
-All from the [proposal](../sources/tinyml-project-proposal.md).
+From the [proposal](../sources/tinyml-project-proposal.md): benchmark several quantized models, study size, precision, context, and concurrent apps, and turn those runs into the cost model the [adaptive compute](adaptive-compute.md) controller uses.
 
-- Benchmark several quantized, instruction-tuned LLMs on MLX-LM with StreamingLLM enabled.
-- Study the effects of model size, precision, context length, and concurrent applications.
-- Profile latency, memory, links, and foreground contention.
-- Establish static baselines and load-aware benchmarks, and compare them to our implementation.
-- Show demos under various workloads and several use cases.
-- The benchmark results become the heuristic cost model used by the [adaptive compute](adaptive-compute.md) controller.
+A first interference probe, without the model, is written up in [Bottleneck probes](../experiments/bottleneck-probes.md). The stand-in for a foreground app is our own hash and our own 8 MB copy. At rest that copy already varies by 3×, so it did not separate the loads. Host CPU, thermal state, and the pressure level also stayed ordinary during the sample that stopped the run. The compression rate did not.
+
+A full real-model interference and closed-loop benchmark suite is now built in `experiments/study/` and written up in [Comprehensive adaptive LLM study on M4 Pro](../experiments/m4-pro-adaptive-llm-study.md). It replaces synthetic no-model probes with:
+- **Independent foreground app proxies (`workloads.py`):** `fg_gpu` (4× 2048² FP16 Metal GEMMs, `10.11 ms` solo), `fg_membw` (144 MB NumPy triad + zlib, `40.05 ms` solo), `fg_cpu_ui` (6-core CPU + interactive UI frame probe, `1.58 ms` solo), and guarded `fg_mem_burst` (1 GB anonymous dirty mmap).
+- **Agent-side metrics:** real-time `tok/s`, per-token execution latency, OS `ri_phys_footprint`, MLX active/cache MB, KV bytes, load/reload/mitigation latencies, and total system energy (Joules via `AppleSMC PSTR`).
+- **Static vs. Adaptive head-to-head (Exp 6):** Over a 52 s mixed workload, our DVFS-aware adaptive controller beat the static unthrottled baseline on every user and thermal metric: `fg_gpu` mean `10.76 -> 10.09 ms` (full solo speed), `fg_ui` p99 `2.31 -> 1.91 ms` (`−17.3%`), peak SoC die temp `69.5 -> 62.8 °C` (`−6.6 °C`), total energy `3,407 -> 2,236 J` (`−34.4%`), peak compression `1,395 -> 1,034 MB/s` (`−25.9%`), while still generating `1,267` background tokens during idle windows.
 
 ## Unverified
 
-Candidate metrics. These are agent ideas and none has been tried.
-
-- **Agent side:** tokens per second, time to first token, peak and steady-state memory, model load time, energy.
-- **User side:** slowdown of a fixed foreground workload with the agent running compared with the agent off, memory pressure and swap events, and UI responsiveness.
-- **Quality side:** whether the notes and notifications are useful. This is the hardest of the three to measure.
-
-A static baseline would be a fixed model and fixed KV size that never adapts. The adaptive agent should match it when the Mac is idle and interfere less when the Mac is busy.
+- **Quality side:** whether the notes and notifications are useful as compute and KV budget scale down. This is still unmeasured.
+- **Multi-model comparison:** comparing 4B, 9B, and 14B (and multiple quantizations) on the same benchmark suite.
 
 ## Open questions
 

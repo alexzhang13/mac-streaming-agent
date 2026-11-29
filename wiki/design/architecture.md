@@ -1,53 +1,59 @@
 ---
 title: Architecture
 type: design
-status: stub
-updated: 2026-11-26
+status: draft
+updated: 2026-11-29
 ---
 
 # Architecture
 
-How the design areas fit together. This is a working sketch drawn by an agent from the [vision](../project/vision.md) and the [proposal](../sources/tinyml-project-proposal.md). The user has not confirmed it.
+How the design areas fit together in the current prototype.
 
-## Sketch
+## Agent <-> Environment Decomposition
+
+The system is intentionally structured as a clean **`Agent <-> Environment`** loop, where the **Environment** provides *both* screen observations and live Mac hardware telemetry:
 
 ```mermaid
 flowchart TD
-    user([User and their apps])
+    user([User & macOS Desktop])
 
-    subgraph agent [Background agent]
-        sensing[Activity sensing]
-        harness[Agent harness]
-        memory[Memory and retrieval]
-        interaction[User interaction]
+    subgraph env [Environment — core/agent/environment.py]
+        screen[Screen Sensing: core/env/\nMacObserver OCR / AX / Scrapers / SQLite FTS5]
+        sensors[Hardware Sensors: core/monitor/sensors.py\nZero-root IOReport + IOHID + AppleSMC + Mach VM]
     end
 
-    subgraph systems [Adaptive runtime]
-        monitor[Resource monitoring]
-        controller[Adaptive compute controller]
-        runtime[Inference runtime]
+    subgraph control [Adaptive Control — core/control/]
+        policy[Mac-Agnostic Policy Router\nNormalized 0..1 pressure + DVFS-aware + AIMD]
+        strats[5 Discrete Strategies\nS0 FULL_BURST .. S4 EVICT_COLD]
     end
 
-    user -- activity --> sensing
-    sensing -- events --> harness
-    harness <--> memory
-    harness -- notifications and questions --> interaction
-    interaction --> user
-    user -- power preference --> controller
-    user -- system load --> monitor
-    monitor -- load signals --> controller
-    controller -- model, KV size, pacing --> runtime
-    harness <-->|tokens| runtime
+    subgraph agent [Agent & Minimal HUD — core/agent/ & ui/MacJarvisHUD/]
+        loop[MacJarvisAgent Loop\nStreamingLLM + dry-run prototype]
+        hud[MacJarvisHUD\nTop-Right Notification + Top-Left DEBUG MODE]
+    end
+
+    user -- screen & app activity --> screen
+    user -- system load --> sensors
+    sensors -- SystemMetrics + HardwareProfile --> policy
+    policy -- Strategy --> strats
+    strats -- CaptureBudget preset --> screen
+    strats -- duty cycle / cache cap / unload --> loop
+    screen -- Observation --> loop
+    sensors -- 5 core metrics --> loop
+    loop -- atomic hud_state.json --> hud
+    hud --> user
 ```
 
-## The two halves
+## Module Map
 
-The proposal divides the project into two components, and the sketch follows that split.
-
-- **Background agent.** The harness around StreamingLLM, with sensing as its input, memory as its durable state, and notifications as its output.
-- **Adaptive runtime.** The systems side: what the Mac is doing, how much the agent may use, and the model execution that obeys that budget.
-
-The two halves meet at the inference runtime. The harness asks for tokens, and the controller decides how expensive those tokens are allowed to be.
+| Package | Responsibility |
+| --- | --- |
+| `core/env/` | Native Swift `MacObserver` + Python privacy gate, app scrapers, dHash/text dedup, SQLite WAL + FTS5 history store. |
+| `core/monitor/` | Zero-root hardware telemetry (`SensorMonitor`, `HardwareProfile`, `SystemMetrics`) exposing the 5 core metrics with graceful degradation. |
+| `core/control/` | 5 discrete strategies (`strategies.py`) and swappable Mac-agnostic `AdaptivePolicy` (`policy.py`). |
+| `core/harness/` & `core/runtime/` | `StreamingLLM` bounded KV cache and MLX model loaders. |
+| `core/agent/` | `AgentEnvironment` (composes `core/env/` + `core/monitor/`), `MacJarvisAgent` loop, and `python -m core.agent` CLI. |
+| `ui/MacJarvisHUD/` | Minimalist native SwiftUI floating HUD: top-right notification pill + top-left `DEBUG MODE` 5-metric card + menu bar toggle. |
 
 ## Design pages
 

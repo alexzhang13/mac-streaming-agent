@@ -16,7 +16,7 @@ struct MacProfilerApp: App {
                     model.start()
                 }
         }
-        .defaultSize(width: 1220, height: 820)
+        .defaultSize(width: 1280, height: 860)
         .windowResizability(.automatic)
     }
 }

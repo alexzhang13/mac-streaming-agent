@@ -18,6 +18,7 @@ from mlx.utils import tree_flatten
 from mlx_lm.utils import DEFAULT_ALLOW_PATTERNS, _get_classes, infer_quant_config, load_config, load_tokenizer
 
 DEFAULT_MODEL = "mlx-community/Qwen3.5-4B-MLX-4bit"
+BUFFER_CACHE_BYTES = 256 << 20
 
 DTYPES = {
     "BOOL": mx.bool_, "U8": mx.uint8, "I8": mx.int8, "U16": mx.uint16, "I16": mx.int16,
@@ -27,6 +28,9 @@ DTYPES = {
 
 
 def load_model(repo: str, loader: str = "download", progress=None):
+    # MLX keeps freed buffers for reuse, by default without a useful limit. Measured on
+    # Qwen3.5-4B, that grew the process from 2.7 GB to over 12 GB within 12,000 tokens.
+    mx.set_cache_limit(BUFFER_CACHE_BYTES)
     return LOADERS[loader](repo, progress)
 
 

@@ -1,0 +1,1 @@
+copy stop waited 0.1 ms, 4063 copies of 8 MB

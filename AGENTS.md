@@ -18,7 +18,7 @@ The project started from the course proposal "Designing Long-running, Private Ag
 
 ## Current state
 
-There is no code yet. Nothing about the stack is decided beyond what is recorded in `wiki/project/decisions.md`.
+There is a first core implementation: a StreamingLLM chatbot and two model loaders in `core/` (Python under uv, MLX), a temporary chat TUI in `tui/chat/`, and a Swift profiler in `profiling/`. Nothing about the stack is decided beyond what is recorded in `wiki/project/decisions.md`.
 
 Do not scaffold code, choose frameworks, or add dependencies unless the user asks for it.
 

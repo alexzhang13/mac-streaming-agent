@@ -1,0 +1,569 @@
+{
+  "timestamp": "2026-11-29 15:14:41",
+  "initial_sensor": {
+    "gpu_power_w": null,
+    "gpu_active_pct": null,
+    "cpu_pct": null,
+    "mem_free_gb": null,
+    "thermal_state": "unknown"
+  },
+  "short_context_sweep": [
+    {
+      "active_subagents": 1,
+      "aggregate_tok_per_sec": 75.16378837461397,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 76.87797948740273,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 91.06695652008057,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 75.31250448897508,
+      "median_gpu_ms_per_step": 13.007625937461853,
+      "median_ms_per_step": 13.278007507324219,
+      "per_agent_tok_per_sec": 75.31250448897508,
+      "phys_after_warmup_mb": 119.73668670654297,
+      "phys_delta_decode_mb": 0,
+      "phys_end_mb": 119.73668670654297,
+      "ring_lens": [
+        128
+      ],
+      "route": "B=1_single_agent",
+      "slot_budgets": [
+        256
+      ],
+      "static_gdn_mb": 25.125,
+      "static_kv_mb": 4.25,
+      "static_scratch_mb": 1.59906005859375,
+      "total_evictions": 0,
+      "yield_every_n_layers": 0,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "speedup_vs_b1": 1.0
+    },
+    {
+      "active_subagents": 2,
+      "aggregate_tok_per_sec": 153.6565895911617,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 156.99357019621604,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 93.41299533843994,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 153.84601841323405,
+      "median_gpu_ms_per_step": 12.739375233650208,
+      "median_ms_per_step": 13.000011444091797,
+      "per_agent_tok_per_sec": 76.92300920661702,
+      "phys_after_warmup_mb": 151.09610748291016,
+      "phys_delta_decode_mb": 0,
+      "phys_end_mb": 151.09610748291016,
+      "ring_lens": [
+        128,
+        128
+      ],
+      "route": "B=2_small_batch",
+      "slot_budgets": [
+        256,
+        256
+      ],
+      "static_gdn_mb": 50.25,
+      "static_kv_mb": 8.5,
+      "static_scratch_mb": 3.16680908203125,
+      "total_evictions": 0,
+      "yield_every_n_layers": 0,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "speedup_vs_b1": 2.04
+    },
+    {
+      "active_subagents": 3,
+      "aggregate_tok_per_sec": 194.62953000576329,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 199.00770447552506,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 93.97804737091064,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 195.07180950018605,
+      "median_gpu_ms_per_step": 15.074793249368668,
+      "median_ms_per_step": 15.378952026367188,
+      "per_agent_tok_per_sec": 65.023936500062,
+      "phys_after_warmup_mb": 182.29920959472656,
+      "phys_delta_decode_mb": 0.03125,
+      "phys_end_mb": 182.33045959472656,
+      "ring_lens": [
+        128,
+        128,
+        128
+      ],
+      "route": "B=3_small_batch",
+      "slot_budgets": [
+        256,
+        256,
+        256
+      ],
+      "static_gdn_mb": 75.375,
+      "static_kv_mb": 12.75,
+      "static_scratch_mb": 4.73455810546875,
+      "total_evictions": 0,
+      "yield_every_n_layers": 0,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "speedup_vs_b1": 2.59
+    },
+    {
+      "active_subagents": 4,
+      "aggregate_tok_per_sec": 180.69524932812325,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 183.1183972844209,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 96.85993194580078,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 180.79968101557742,
+      "median_gpu_ms_per_step": 21.843791007995605,
+      "median_ms_per_step": 22.12393283843994,
+      "per_agent_tok_per_sec": 45.199920253894355,
+      "phys_after_warmup_mb": 213.33048248291016,
+      "phys_delta_decode_mb": 0.015625,
+      "phys_end_mb": 213.34610748291016,
+      "ring_lens": [
+        128,
+        128,
+        128,
+        128
+      ],
+      "route": "B=4_mma_tensor",
+      "slot_budgets": [
+        256,
+        256,
+        256,
+        256
+      ],
+      "static_gdn_mb": 100.5,
+      "static_kv_mb": 17,
+      "static_scratch_mb": 6.30230712890625,
+      "total_evictions": 0,
+      "yield_every_n_layers": 0,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "speedup_vs_b1": 2.4
+    },
+    {
+      "active_subagents": 6,
+      "aggregate_tok_per_sec": 262.7322191235022,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 265.9928217517849,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 100.3810167312622,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 263.00836603629637,
+      "median_gpu_ms_per_step": 22.556999698281288,
+      "median_ms_per_step": 22.812962532043457,
+      "per_agent_tok_per_sec": 43.83472767271606,
+      "phys_after_warmup_mb": 275.00240325927734,
+      "phys_delta_decode_mb": 0.015625,
+      "phys_end_mb": 275.01802825927734,
+      "ring_lens": [
+        128,
+        128,
+        128,
+        128,
+        128,
+        128
+      ],
+      "route": "B=6_mma_tensor",
+      "slot_budgets": [
+        256,
+        256,
+        256,
+        256,
+        256,
+        256
+      ],
+      "static_gdn_mb": 150.75,
+      "static_kv_mb": 25.5,
+      "static_scratch_mb": 9.43780517578125,
+      "total_evictions": 0,
+      "yield_every_n_layers": 0,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "speedup_vs_b1": 3.49
+    },
+    {
+      "active_subagents": 8,
+      "aggregate_tok_per_sec": 345.82689481149873,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 350.040452270378,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 97.72300720214844,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 345.76691895902354,
+      "median_gpu_ms_per_step": 22.854501381516457,
+      "median_ms_per_step": 23.13697338104248,
+      "per_agent_tok_per_sec": 43.22086486987794,
+      "phys_after_warmup_mb": 336.53367614746094,
+      "phys_delta_decode_mb": 0.03125,
+      "phys_end_mb": 336.56492614746094,
+      "ring_lens": [
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128
+      ],
+      "route": "B=8_mma_tensor",
+      "slot_budgets": [
+        256,
+        256,
+        256,
+        256,
+        256,
+        256,
+        256,
+        256
+      ],
+      "static_gdn_mb": 201,
+      "static_kv_mb": 34,
+      "static_scratch_mb": 12.57330322265625,
+      "total_evictions": 0,
+      "yield_every_n_layers": 0,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "speedup_vs_b1": 4.59
+    }
+  ],
+  "heterogeneous_macjarvis_pool": [
+    {
+      "active_subagents": 1,
+      "aggregate_tok_per_sec": 67.3278248588931,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 68.57221215034131,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 102.78701782226562,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 67.33997479349127,
+      "median_gpu_ms_per_step": 14.583166688680649,
+      "median_ms_per_step": 14.850020408630371,
+      "per_agent_tok_per_sec": 67.33997479349127,
+      "phys_after_warmup_mb": 434.4712448120117,
+      "phys_delta_decode_mb": 0.0625,
+      "phys_end_mb": 434.5337448120117,
+      "ring_lens": [
+        8192
+      ],
+      "route": "B=1_single_agent",
+      "slot_budgets": [
+        8192,
+        2048,
+        2048,
+        2048
+      ],
+      "static_gdn_mb": 100.5,
+      "static_kv_mb": 238,
+      "static_scratch_mb": 7.27105712890625,
+      "total_evictions": 58,
+      "yield_every_n_layers": 0,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "label": "Main only (4-slot pool, 1 active -> B=1 route)",
+      "speedup_vs_b1": 1.0
+    },
+    {
+      "active_subagents": 2,
+      "aggregate_tok_per_sec": 136.50460604563526,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 138.56533668310192,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 102.17201709747314,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 136.31479480325325,
+      "median_gpu_ms_per_step": 14.433624222874641,
+      "median_ms_per_step": 14.671921730041504,
+      "per_agent_tok_per_sec": 68.15739740162662,
+      "phys_after_warmup_mb": 434.6899719238281,
+      "phys_delta_decode_mb": 0,
+      "phys_end_mb": 434.6899719238281,
+      "ring_lens": [
+        8192,
+        2048
+      ],
+      "route": "B=2_small_batch",
+      "slot_budgets": [
+        8192,
+        2048,
+        2048,
+        2048
+      ],
+      "static_gdn_mb": 100.5,
+      "static_kv_mb": 238,
+      "static_scratch_mb": 7.27105712890625,
+      "total_evictions": 116,
+      "yield_every_n_layers": 0,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "label": "Main@8K + 1 Sub@2K (4-slot pool)",
+      "speedup_vs_b1": 2.02
+    },
+    {
+      "active_subagents": 4,
+      "aggregate_tok_per_sec": 161.57842279261743,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 163.4395810069812,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 101.79305076599121,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 161.7205760444179,
+      "median_gpu_ms_per_step": 24.473875761032104,
+      "median_ms_per_step": 24.734020233154297,
+      "per_agent_tok_per_sec": 40.430144011104474,
+      "phys_after_warmup_mb": 434.7055969238281,
+      "phys_delta_decode_mb": 0.046875,
+      "phys_end_mb": 434.7524719238281,
+      "ring_lens": [
+        8192,
+        2048,
+        2048,
+        2048
+      ],
+      "route": "B=4_mma_tensor",
+      "slot_budgets": [
+        8192,
+        2048,
+        2048,
+        2048
+      ],
+      "static_gdn_mb": 100.5,
+      "static_kv_mb": 238,
+      "static_scratch_mb": 7.27105712890625,
+      "total_evictions": 232,
+      "yield_every_n_layers": 0,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "label": "Main@8K + 3 Sub@2K (4-slot pool)",
+      "speedup_vs_b1": 2.4
+    },
+    {
+      "active_subagents": 8,
+      "aggregate_tok_per_sec": 291.9923474171663,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 295.0940495601004,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 116.18602275848389,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 292.31272895168985,
+      "median_gpu_ms_per_step": 27.11000107228756,
+      "median_ms_per_step": 27.36794948577881,
+      "per_agent_tok_per_sec": 36.53909111896123,
+      "phys_after_warmup_mb": 677.6120529174805,
+      "phys_delta_decode_mb": 0.03125,
+      "phys_end_mb": 677.6433029174805,
+      "ring_lens": [
+        8192,
+        2048,
+        2048,
+        2048,
+        2048,
+        2048,
+        2048,
+        2048
+      ],
+      "route": "B=8_mma_tensor",
+      "slot_budgets": [
+        8192,
+        2048,
+        2048,
+        2048,
+        2048,
+        2048,
+        2048,
+        2048
+      ],
+      "static_gdn_mb": 201,
+      "static_kv_mb": 374,
+      "static_scratch_mb": 13.54205322265625,
+      "total_evictions": 464,
+      "yield_every_n_layers": 0,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "label": "Main@8K + 7 Sub@2K (8-slot pool)",
+      "speedup_vs_b1": 4.34
+    }
+  ],
+  "adaptive_yield_b4": [
+    {
+      "active_subagents": 4,
+      "aggregate_tok_per_sec": 160.52812758267243,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 162.31186215109486,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 101.82905197143555,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 160.49453529695938,
+      "median_gpu_ms_per_step": 24.6439166367054,
+      "median_ms_per_step": 24.922966957092285,
+      "per_agent_tok_per_sec": 40.123633824239846,
+      "phys_after_warmup_mb": 434.7837448120117,
+      "phys_delta_decode_mb": 0.015625,
+      "phys_end_mb": 434.7993698120117,
+      "ring_lens": [
+        8192,
+        2048,
+        2048,
+        2048
+      ],
+      "route": "B=4_mma_tensor",
+      "slot_budgets": [
+        8192,
+        2048,
+        2048,
+        2048
+      ],
+      "static_gdn_mb": 100.5,
+      "static_kv_mb": 238,
+      "static_scratch_mb": 7.27105712890625,
+      "total_evictions": 184,
+      "yield_every_n_layers": 0,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "est_preempt_ms": 24.64
+    },
+    {
+      "active_subagents": 4,
+      "aggregate_tok_per_sec": 157.69356972495387,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 162.69393571635234,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 108.82699489593506,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 157.5488172487299,
+      "median_gpu_ms_per_step": 24.586042389273643,
+      "median_ms_per_step": 25.38895606994629,
+      "per_agent_tok_per_sec": 39.387204312182476,
+      "phys_after_warmup_mb": 434.7524948120117,
+      "phys_delta_decode_mb": 0.046875,
+      "phys_end_mb": 434.7993698120117,
+      "ring_lens": [
+        8192,
+        2048,
+        2048,
+        2048
+      ],
+      "route": "B=4_mma_tensor",
+      "slot_budgets": [
+        8192,
+        2048,
+        2048,
+        2048
+      ],
+      "static_gdn_mb": 100.5,
+      "static_kv_mb": 238,
+      "static_scratch_mb": 7.27105712890625,
+      "total_evictions": 184,
+      "yield_every_n_layers": 8,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "est_preempt_ms": 6.15
+    },
+    {
+      "active_subagents": 4,
+      "aggregate_tok_per_sec": 152.4859574097762,
+      "gdn_precision": "fp16",
+      "gpu_aggregate_tok_per_sec": 160.85924645090114,
+      "kv_mode": "q8",
+      "load_and_compile_ms": 115.19396305084229,
+      "load_mode": "mmap",
+      "median_aggregate_tok_per_sec": 152.2357414103652,
+      "median_gpu_ms_per_step": 24.866459891200066,
+      "median_ms_per_step": 26.275038719177246,
+      "per_agent_tok_per_sec": 38.0589353525913,
+      "phys_after_warmup_mb": 434.8306427001953,
+      "phys_delta_decode_mb": 0.078125,
+      "phys_end_mb": 434.9087677001953,
+      "ring_lens": [
+        8192,
+        2048,
+        2048,
+        2048
+      ],
+      "route": "B=4_mma_tensor",
+      "slot_budgets": [
+        8192,
+        2048,
+        2048,
+        2048
+      ],
+      "static_gdn_mb": 100.5,
+      "static_kv_mb": 238,
+      "static_scratch_mb": 7.27105712890625,
+      "total_evictions": 184,
+      "yield_every_n_layers": 4,
+      "pre_sensor": {
+        "gpu_power_w": null,
+        "gpu_active_pct": null,
+        "cpu_pct": null,
+        "mem_free_gb": null,
+        "thermal_state": "unknown"
+      },
+      "est_preempt_ms": 3.11
+    }
+  ]
+}

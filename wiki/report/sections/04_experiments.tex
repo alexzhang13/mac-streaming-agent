@@ -1,0 +1,194 @@
+\section{Experiments}
+\label{sec:experiments}
+
+We evaluate the core runtime contention characteristics, mitigation levers, and closed-loop adaptive controller of \macjarvis{} using a real locally cached StreamingLLM on consumer Apple Silicon hardware. Detailed zero-root telemetry verification, early pre-model probes, environment sensing architecture, and Apple Vision OCR benchmarks are provided in Appendices~\ref{app:telemetry}--\ref{app:env-bench}.
+
+\subsection{Experimental Testbed and Reproducibility}
+\label{sec:exp-setup}
+
+All experiments were executed on an Apple M4 Pro MacBook (14 CPU cores: 10 performance cores in 2 clusters + 4 efficiency cores; 24\,GB unified memory; 96\,W AC power) running macOS 26.5.2 (build \texttt{25F84}) and Python 3.15.2 under \texttt{uv}, with normal daily desktop applications open ($\sim 17$--$20$\,GiB memory already in use, $\sim 8$\,GiB swap file active). We use \texttt{mlx-community/Qwen3.5-4B-MLX-4bit} (4-bit affine quantization, group size 64, hybrid Gated DeltaNet + attention layers) via \texttt{core/harness/streaming.py} (\texttt{StreamingLLM} + \texttt{SinkCache}, \texttt{mlx-lm 0.32.2}, \texttt{HF\_HUB\_OFFLINE=1}).
+
+To measure foreground interference without confounding effects, each user workload runs in an independent OS process (\texttt{experiments/study/workloads.py}):
+\begin{itemize}
+  \item \texttt{fg\_membw}: 6 NumPy float32 triad passes over $144$\,MB plus $2$\,MB \texttt{zlib} compression ($\sim 40.1$\,ms/batch solo).
+  \item \texttt{fg\_gpu}: $4\times$ $2048\times 2048$ FP16 Metal GEMMs per frame ($\sim 10.1$\,ms/frame solo).
+  \item \texttt{fg\_cpu\_ui}: 6 CPU worker threads paired with a \texttt{QOS\_CLASS\_USER\_INTERACTIVE} (\texttt{0x21}) UI frame-latency probe ($\sim 1.58$\,ms solo).
+  \item \texttt{fg\_mem\_burst}: Controlled $1$\,GB anonymous \texttt{mmap} dirty-page burst (self-guarded at \texttt{pressure} $< 4$, immediately \texttt{munmap}ped on exit).
+\end{itemize}
+Every run executes under \texttt{SafetyGuard} (\texttt{experiments/study/telemetry.py}), aborting if memory pressure reaches level 4, peak die temperature reaches $94^\circ\text{C}$, sustained swap-out reaches $100$\,MB/s, swap grows by $1.5$\,GiB, or agent footprint exceeds $6$\,GB. Zero failsafe trips occurred across all runs. Exact reproduction commands are documented in Appendix~\ref{app:repro} and \texttt{experiments/README.md}.
+
+\subsection{Experiment 1: Reference Profile of a Loaded StreamingLLM}
+\label{sec:exp-baseline}
+
+We load \texttt{Qwen3.5-4B-MLX-4bit} ($1.85$\,s), prefill $2{,}048$ tokens ($3.29$\,s), run unthrottled StreamingLLM decode for $35$\,s, trigger an instant pause, and then fully unload the weights (Figure~\ref{fig:exp1}, Table~\ref{tab:exp1}).
+
+\begin{table}[H]
+\centering
+\caption{Experiment 1: Subsystem power, utilization, footprint, and throughput across StreamingLLM lifecycle phases.}
+\label{tab:exp1}
+\small
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+\textbf{Phase} & \textbf{Sys (W)} & \textbf{GPU (W)} & \textbf{DRAM+MC (W)} & \textbf{GPU \% / P} & \textbf{PCPU \%} & \textbf{Die ($^\circ$C)} & \textbf{Agent (MB)} & \textbf{tok/s} \\
+\midrule
+Idle (no model) & 14.19 & 0.33 & 2.23 & 26.5 / 1.1 & 12.0 & 39.0 & 77.8 & 0.0 \\
+Full Decode (2K ctx) & \textbf{54.21} & \textbf{14.25} & \textbf{13.97} & \textbf{99.97 / 15.0} & 11.2 & \textbf{50.3} & 3,179.5 & \textbf{66.4} \\
+Instant Pause ($11.2$\,ms) & \textbf{13.54} & \textbf{0.40} & \textbf{1.77} & \textbf{19.8 / 1.5} & 6.3 & 47.8 & 3,131.4 & 0.0 \\
+Unloaded ($95.6$\,ms) & 9.61 & 0.16 & 1.88 & 21.9 / 1.0 & 9.5 & 47.2 & \textbf{177.8} & 0.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig1_llm_baseline.png}
+  \caption{Experiment 1: Reference profile of \texttt{Qwen3.5-4B-MLX-4bit} load, full decode, instant pause ($11.2$\,ms), and full unload ($95.6$\,ms). Unthrottled decode adds $+40$\,W and pins the GPU at $99.97\%$ while DRAM + memory controller draw matches the GPU ($13.97$\,W vs.\ $14.25$\,W).}
+  \label{fig:exp1}
+\end{figure}
+
+Unthrottled decode behaves as a $+40$\,W memory-bandwidth-bound GPU saturator. Instant pause ($11.2$\,ms) immediately eliminates $+40.7$\,W of compute and memory-bus draw while keeping the model warm in RAM ($3.13$\,GB), whereas full unload ($95.6$\,ms) immediately returns $2.95$\,GB of OS physical footprint (host memory drops from $20.52$ to $18.08$\,GiB).
+
+\subsection{Experiment 2: Multi-Axis Foreground Contention and Thread QoS}
+\label{sec:exp-interference}
+
+Running each foreground workload solo versus concurrently with unthrottled \texttt{Qwen3.5-4B} decode reveals asymmetric contention across hardware axes (Figure~\ref{fig:exp2}, Table~\ref{tab:exp2}):
+\begin{itemize}
+  \item \textbf{Memory bandwidth (\texttt{fg\_membw}):} Suffers the largest user-visible slowdown---$+26.8\%$ mean ($40.05 \rightarrow 50.80$\,ms) and $+43.6\%$ p99 ($40.99 \rightarrow 58.85$\,ms)---with system power jumping $20.4 \rightarrow 62.4$\,W and fans spinning up to $1{,}730$\,RPM.
+  \item \textbf{GPU compute (\texttt{fg\_gpu}):} Suffers $+8.4\%$ mean ($10.11 \rightarrow 10.96$\,ms) and $+15.2\%$ p99 ($10.53 \rightarrow 12.13$\,ms) slowdown while the agent's decode rate collapses $4.6\times$ to $13.5$\,tok/s ($72.9$\,W total).
+  \item \textbf{CPU/UI (\texttt{fg\_cpu\_ui}):} Experiences modest UI latency inflation ($+4.9\%$ mean) but severe hidden thermal stacking: $+44.4$\,W ($25.9 \rightarrow 70.3$\,W) and $+12.9^\circ\text{C}$ peak die temperature ($55.6 \rightarrow 68.5^\circ\text{C}$), triggering $1{,}366$\,RPM fan spin-up.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Experiment 2: Foreground slowdown under unthrottled LLM decode (top) and failure of OS thread QoS to throttle MLX Metal GPU execution during \texttt{fg\_gpu} (bottom).}
+\label{tab:exp2}
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Foreground Workload} & \textbf{Solo Mean/p99 (ms)} & \textbf{+ LLM Mean/p99 (ms)} & \textbf{Slowdown} & \textbf{Sys Power (W)} & \textbf{Peak Die ($^\circ$C)} \\
+\midrule
+\texttt{fg\_membw} & 40.05 / 40.99 & \textbf{50.80 / 58.85} & \textbf{+26.8\% / +43.6\%} & $20.4 \rightarrow 62.4$ & $52.3 \rightarrow 62.8$ \\
+\texttt{fg\_gpu} & 10.11 / 10.53 & \textbf{10.96 / 12.13} & \textbf{+8.4\% / +15.2\%} & $63.5 \rightarrow 72.9$ & $46.2 \rightarrow 52.6$ \\
+\texttt{fg\_cpu\_ui} & 1.58 / 2.25 & 1.66 / 2.32 & +4.9\% / +3.4\% & $25.9 \rightarrow 70.3$ & $55.6 \rightarrow 68.5$ \\
+\midrule
+\textbf{MLX Thread QoS (\texttt{fg\_gpu})} & \textbf{\texttt{fg\_gpu} Mean/p99} & \textbf{Agent tok/s} & \textbf{GPU Active / W} & \textbf{Fan 0 Peak} & \textbf{Mitigated?} \\
+\midrule
+\texttt{QOS\_CLASS\_BACKGROUND} (\texttt{0x09}) & 10.80 / 11.41 & 12.07 & 99.95\% / 29.57\,W & 1,369\,RPM & \textbf{No} \\
+\texttt{QOS\_CLASS\_UTILITY} (\texttt{0x11}) & 10.97 / 11.94 & 12.64 & 99.98\% / 29.86\,W & 1,676\,RPM & \textbf{No} \\
+\texttt{QOS\_CLASS\_USER\_INTERACTIVE} (\texttt{0x21}) & 10.99 / 12.44 & 12.39 & 99.99\% / 30.12\,W & 2,114\,RPM & \textbf{No} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig2_interference_and_qos.png}
+  \caption{Experiment 2: Multi-axis foreground interference matrix (left) and controlled macOS thread QoS test (right) proving \texttt{QOS\_CLASS\_BACKGROUND} does not yield Apple Silicon Metal GPU execution.}
+  \label{fig:exp2}
+\end{figure}
+
+\subsection{Experiment 3: Token Pacing and the GPU DVFS Pareto Frontier}
+\label{sec:exp-pacing}
+
+Sweeping inter-token duty cycle ($100\% \rightarrow 50\% \rightarrow 25\% \rightarrow 10\% \rightarrow 0\%$) reveals superlinear power reductions enabled by GPU DVFS (Figure~\ref{fig:exp3}, Table~\ref{tab:exp3}). At $50\%$ duty, the GPU remains pinned at P-state $14.7$, yielding the worst incremental system energy ($0.94$\,J/tok). Dropping to $25\%$ and $10\%$ lets macOS lower GPU P-state to $8.5$ and $4.1$, reducing GPU power by $97\%$ ($14.40 \rightarrow 0.44$\,W) and cutting GPU energy per token by $1.8\times$ ($0.207 \rightarrow 0.113$\,J/tok). Concurrently, pacing smoothly restores foreground latency: $10\%$ duty reduces \texttt{fg\_gpu} overhead to $+0.2\%$, and $0\%$ pause restores \texttt{fg\_membw} to full solo speed ($39.87$\,ms).
+
+\begin{table}[H]
+\centering
+\caption{Experiment 3: Token pacing sweep showing GPU DVFS P-state drop, superlinear power scaling, and foreground restoration.}
+\label{tab:exp3}
+\small
+\begin{tabular}{@{}rrrrrrrr@{}}
+\toprule
+\textbf{Duty} & \textbf{Solo tok/s} & \textbf{Sys (W)} & \textbf{GPU (W)} & \textbf{DRAM+MC (W)} & \textbf{GPU P-State} & \textbf{GPU J/tok} & \textbf{\texttt{fg\_gpu} / \texttt{fg\_membw} (ms)} \\
+\midrule
+100\% & 69.4 & 55.88 & 14.40 & 13.75 & 14.9 & 0.207 & 10.76 / 50.21 \\
+50\% & 25.8 & 32.59 & 5.95 & 7.31 & 14.7 & 0.230 & 10.37 / 42.25 \\
+25\% & 11.1 & 16.89 & 1.91 & 3.69 & \textbf{8.5} & \textbf{0.172} & 10.21 / 41.62 \\
+10\% & 3.9 & \textbf{10.65} & \textbf{0.44} & \textbf{2.16} & \textbf{4.1} & \textbf{0.113} & \textbf{10.12} / --- \\
+0\% (Paused) & 0.0 & 8.22 & 0.05 & 1.18 & 1.0 & --- & \textbf{10.10 / 39.87} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig3_pacing_pareto.png}
+  \caption{Experiment 3: Inter-token pacing sweep showing superlinear power savings from Apple Silicon GPU DVFS and the agent-throughput vs.\ foreground-latency Pareto frontier.}
+  \label{fig:exp3}
+\end{figure}
+
+\subsection{Experiment 4: Live 8K-Context Memory Mitigation Waterfall and 9B/14B Scaling}
+\label{sec:exp-memory}
+
+Prefilling \texttt{Qwen3.5-4B} to $7{,}969$ live tokens under a loose $1.5$\,GB MLX cache cap brings agent physical footprint to $4{,}589.0$\,MB (Figure~\ref{fig:exp4}, Table~\ref{tab:exp4}). Executing \texttt{mx.clear\_cache()} with a 64\,MB cap reclaims \textbf{$1{,}611.8$\,MB in $28.9$\,ms} with zero lost context. Shrinking \texttt{SinkCache} live ($8\text{K} \rightarrow 2\text{K} \rightarrow 512$) succeeds cleanly in $14.8 + 2.1$\,ms (verified $71.0$\,tok/s post-shrink decode) but frees only $185.6$\,MB total because Gated DeltaNet recurrent states keep a $\sim 65$\,MB floor. Full unload frees $2{,}609.8$\,MB in $69.1$\,ms, and warm page-cache reload completes in $1.26$\,s. Analytically scaling to 9B ($\sim 5.4$\,GB weights) and 14B ($\sim 8.4$\,GB weights) atop a $17.5$\,GB daily desktop baseline shows that 14B exceeds 24\,GB even with a 512-token KV cache, proving unload is essential for larger models.
+
+\begin{table}[H]
+\centering
+\caption{Experiment 4: Sequential live memory mitigations on an 8K-context \texttt{Qwen3.5-4B-MLX-4bit} StreamingLLM.}
+\label{tab:exp4}
+\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Mitigation Step} & \textbf{Latency} & \textbf{Ctx Tokens} & \textbf{KV+Rec (MB)} & \textbf{MLX Cache (MB)} & \textbf{Agent RSS (MB)} & \textbf{$\Delta$ RSS} \\
+\midrule
+1. Loaded (loose cap) & 1,764\,ms & 0 & 0.0 & 0.0 & 2,885.6 & +2,810.1\,MB \\
+2. Full 8K ctx (1.5\,GB cap) & 12,353\,ms & 7,969 & 320.0 & 1,607.1 & 4,589.0 & +1,703.3\,MB \\
+3. \textbf{\texttt{mx.clear\_cache()} + 64\,MB cap} & \textbf{28.9\,ms} & \textbf{7,969 (0 lost)} & 320.0 & \textbf{0.0} & \textbf{2,977.1} & \textbf{$-$1,611.8\,MB} \\
+4. Live KV shrink $8\text{K} \rightarrow 2\text{K}$ & 14.8\,ms & 1,825 & 111.3 & 57.7 & 2,826.4 & $-$150.7\,MB \\
+5. Live KV shrink $2\text{K} \rightarrow 512$ & 2.1\,ms & 425 & 65.4 & 68.7 & 2,791.5 & $-$34.9\,MB \\
+6. \textbf{Full Model Unload} & \textbf{69.1\,ms} & 0 & 0.0 & 0.0 & \textbf{181.7} & \textbf{$-$2,609.8\,MB} \\
+7. Warm Reload (page cache) & 1,264.9\,ms & 512 & 68.3 & 270.2 & 3,269.8 & +3,088.0\,MB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig4_memory_waterfall.png}
+  \caption{Experiment 4: Live 8K-context memory mitigation waterfall (left) and analytical 4B/9B/14B unified-memory budget scaling against a 24\,GB MacBook (right).}
+  \label{fig:exp4}
+\end{figure}
+
+\subsection{Experiment 5: Sustained Thermal Mitigation Boundary}
+\label{sec:exp-thermal}
+
+Running \texttt{fg\_gpu} + \texttt{fg\_cpu\_ui} + unthrottled \texttt{Qwen3.5-4B} simultaneously for $55$\,s pushes the MacBook to $93.7$\,W, $77.6^\circ\text{C}$ peak die temperature, and $2{,}717$\,RPM fans (Figure~\ref{fig:exp5}). Triggering instant pause ($46.8$\,ms) + \texttt{clear\_cache()} ($11.0$\,ms) while the user's workloads continue immediately restores \texttt{fg\_gpu} from $10.71$ to $10.05$\,ms ($100\%$ solo speed) and cuts DRAM+MemCtrl power by $27\%$ ($7.07 \rightarrow 5.19$\,W). However, because the user's own unbounded GPU loop immediately absorbs the freed GPU cycles ($28.3$\,W GPU, $92.5$\,W total), die temperature continues climbing to $80.7^\circ\text{C}$ ($3{,}554$\,RPM fans) until the user workload stops. Throughout the entire run, \texttt{pmset -g therm} reported ``No thermal warning''---confirming that zero-root \texttt{IOHID} and \texttt{AppleSMC} sensors are indispensable.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig5_thermal_mitigation.png}
+  \caption{Experiment 5: Sustained $93.7$\,W heat-up, thermal mitigation boundary under an unbounded user GPU workload, and complete blindness of \texttt{pmset -g therm} even at $80.7^\circ\text{C}$ and $3{,}554$\,RPM.}
+  \label{fig:exp5}
+\end{figure}
+
+\subsection{Experiment 6: Closed-Loop Adaptive Controller vs.\ Static Baseline}
+\label{sec:exp-closedloop}
+
+Finally, we compare \textbf{Static Unthrottled} ($100\%$ duty, 256\,MB cache cap) against our \textbf{DVFS-Aware Closed-Loop Adaptive Controller} (Table~\ref{tab:controller-ladder}) over an identical 52-second scripted user scenario: $0$--$10$\,s idle $\rightarrow$ $10$--$24$\,s \texttt{fg\_gpu} $\rightarrow$ $24$--$36$\,s \texttt{fg\_cpu\_ui} + $1$\,GB \texttt{fg\_mem\_burst} $\rightarrow$ $36$--$52$\,s idle recovery (Figure~\ref{fig:exp6}, Table~\ref{tab:exp6}).
+
+\begin{table}[H]
+\centering
+\caption{Experiment 6: Head-to-head comparison over the 52-second multi-workload scenario.}
+\label{tab:exp6}
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Metric} & \textbf{Static Unthrottled} & \textbf{Adaptive Controller} & \textbf{Improvement} \\
+\midrule
+\texttt{fg\_gpu} Frame Time (Mean / p95) & 10.76 / 11.24\,ms & \textbf{10.09 / 10.66\,ms} & \textbf{100\% solo restored ($-$6.2\%)} \\
+\texttt{fg\_ui} Frame Time (Mean / p95 / p99) & 1.68 / 2.09 / 2.31\,ms & \textbf{1.55 / 1.81 / 1.91\,ms} & \textbf{$-$17.3\% p99 tail latency} \\
+Peak SoC Die Temperature & 69.47\,$^\circ$C & \textbf{62.84\,$^\circ$C} & \textbf{$-$6.63\,$^\circ$C cooler} \\
+Total Energy Consumed (52\,s) & 3,407.3\,J (65.7\,W) & \textbf{2,236.0\,J (43.5\,W)} & \textbf{$-$34.4\% energy ($-$22.2\,W)} \\
+Peak VM Compression Rate & 1,395.0\,MB/s & \textbf{1,033.8\,MB/s} & \textbf{$-$25.9\%} \\
+Reaction Latency (Pause / Mem Relief) & $\infty$ (never yields) & \textbf{8.6--29.5\,ms} & \textbf{Sub-30\,ms response} \\
+Background Tokens Generated (idle) & 3,012\,tok & \textbf{1,267\,tok} & Preserves idle progress \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig6_closed_loop_comparison.png}
+  \caption{Experiment 6: Static unthrottled baseline vs.\ DVFS-aware closed-loop adaptive controller over the 52-second multi-workload scenario. The controller reacts within $8.6$--$29.5$\,ms, remains cleanly yielded during foreground work, and executes an oscillation-free hysteresis ramp ($35\% \rightarrow 100\%$) upon idle recovery.}
+  \label{fig:exp6}
+\end{figure}

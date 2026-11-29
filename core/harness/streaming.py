@@ -4,11 +4,12 @@ The harness keeps the true history, every token the model has seen. The model on
 attends to the system prompt (the attention sink) plus the most recent tokens. Older
 tokens are evicted from the KV cache so it never holds more than `budget` tokens.
 
-Two simplifications for now:
-- Positions keep counting up with the stream. The paper re-indexes them inside the cache.
-- Only attention layers have a KV cache to evict from. Recurrent layers, such as the
-  Gated DeltaNet layers in Qwen3.5, carry a fixed-size state that still reflects
-  evicted tokens.
+Positions are indices into the cache, not into the stream, as in the reference
+implementation (github.com/mit-han-lab/streaming-llm).
+
+One simplification for now: only attention layers have a KV cache to evict from.
+Recurrent layers, such as the Gated DeltaNet layers in Qwen3.5, carry a fixed-size
+state that still reflects evicted tokens.
 """
 
 import mlx.core as mx
@@ -20,45 +21,50 @@ class SinkCache:
     """KV cache for one attention layer.
 
     The first `keep` entries are permanent. The rest is a window of recent tokens,
-    evicted oldest-first once the cache would exceed `size`.
+    evicted oldest-first. `rope` is the layer's rotary embedding: keys arrive already
+    rotated to their position, so when entries are evicted the keys behind them are
+    rotated back to the positions they move to.
     """
 
     block = 256  # grow and evict this many entries at a time, so a token is one in-place write
 
-    def __init__(self, keep: int, size: int):
-        self.keep, self.size = keep, size
+    def __init__(self, keep: int, size: int, rope):
+        self.keep, self.size, self.rope = keep, size, rope
         self.keys = self.values = None
-        self.length = 0  # entries in use
-        self.offset = 0  # tokens seen; the model reads this as the position of the next token
+        self.offset = 0  # entries in use; the model reads this as the position of the next token
+
+    def evict_for_space(self, n: int):
+        """Evict the oldest of the window so n more entries fit. Call before the model runs."""
+        over = self.offset + n - self.size
+        if over <= 0:
+            return
+        drop = min(-(-over // self.block) * self.block, self.offset - self.keep)
+        if drop < over:
+            raise ValueError(f"{n} tokens do not fit: size {self.size}, {self.keep} kept")
+        keys, values = self.keys[..., : self.offset, :], self.values[..., : self.offset, :]
+        # Shift each key as its own one-token sequence, from a contiguous copy. In MLX 0.32.5,
+        # mx.fast.rope is wrong for a negative offset on a longer sequence and for a sliced input.
+        window = mx.contiguous(keys[..., self.keep + drop :, :])
+        moved = self.rope(mx.expand_dims(window, 3), offset=-drop).squeeze(3)
+        self.keys = mx.concatenate([keys[..., : self.keep, :], moved], axis=2)
+        self.values = mx.concatenate([values[..., : self.keep, :], values[..., self.keep + drop :, :]], axis=2)
+        self.offset -= drop
 
     def update_and_fetch(self, keys, values):
         n = keys.shape[2]
-        if self.length + n > (0 if self.keys is None else self.keys.shape[2]):
-            self._make_room(n, keys, values)
-        self.keys[..., self.length : self.length + n, :] = keys
-        self.values[..., self.length : self.length + n, :] = values
-        self.length += n
+        if self.offset + n > self.size:
+            raise ValueError("The cache is full. Call evict_for_space before running the model.")
+        if self.keys is None or self.offset + n > self.keys.shape[2]:
+            self.keys, self.values = self._grow(self.keys, keys), self._grow(self.values, values)
+        self.keys[..., self.offset : self.offset + n, :] = keys
+        self.values[..., self.offset : self.offset + n, :] = values
         self.offset += n
-        return self.keys[..., : self.length, :], self.values[..., : self.length, :]
+        return self.keys[..., : self.offset, :], self.values[..., : self.offset, :]
 
-    def _make_room(self, n, keys, values):
-        """Reallocate with space for n more entries, evicting old ones if at the budget."""
-        round_up = lambda x: -(-x // self.block) * self.block
-        drop = min(round_up(max(0, self.length + n - self.size)), max(0, self.length - self.keep))
-        length = self.length - drop
-        capacity = min(self.size, round_up(length + n))
-        if length + n > capacity:
-            raise ValueError(f"{n} tokens do not fit: size {self.size}, {self.keep} kept")
-
-        def rebuild(old, new):
-            spare = mx.zeros((*new.shape[:2], capacity - length, new.shape[3]), new.dtype)
-            if old is None:
-                return spare
-            old = old[..., : self.length, :]
-            return mx.concatenate([old[..., : self.keep, :], old[..., self.keep + drop :, :], spare], axis=2)
-
-        self.keys, self.values = rebuild(self.keys, keys), rebuild(self.values, values)
-        self.length = length
+    def _grow(self, old, new):
+        capacity = min(self.size, -(-(self.offset + new.shape[2]) // self.block) * self.block)
+        spare = mx.zeros((*new.shape[:2], capacity - self.offset, new.shape[3]), new.dtype)
+        return spare if old is None else mx.concatenate([old[..., : self.offset, :], spare], axis=2)
 
     @property
     def state(self):
@@ -94,10 +100,10 @@ class StreamingLLM:
         self.tokens = []  # the true history: every token the model has seen
         self.pending = list(self.sink)  # tokens to feed before the next user turn
         self.cache = [
-            SinkCache(len(self.sink), self.budget) if isinstance(c, KVCache) else c
-            for c in make_prompt_cache(self.model)
+            SinkCache(len(self.sink), self.budget, layer.self_attn.rope) if isinstance(c, KVCache) else c
+            for layer, c in zip(self.model.layers, make_prompt_cache(self.model))
         ]
-        self.kv = next(c for c in self.cache if isinstance(c, SinkCache))
+        self.windows = [c for c in self.cache if isinstance(c, SinkCache)]
 
     def reply(self, user_text: str, max_tokens: int = 1024):
         """Feed a user turn and yield the assistant's reply as it is generated."""
@@ -122,13 +128,14 @@ class StreamingLLM:
     @property
     def window(self):
         """The ranges of the history the model can still attend to: sink, then recent."""
-        total, keep = len(self.tokens), min(self.kv.keep, self.kv.length)
-        return [(0, keep), (total - (self.kv.length - keep), total)]
+        total, held = len(self.tokens), self.context
+        keep = min(len(self.sink), held)
+        return [(0, keep), (total - (held - keep), total)]
 
     @property
     def context(self):
         """Tokens in the KV cache."""
-        return self.kv.length
+        return self.windows[0].offset
 
     @property
     def cache_bytes(self):
@@ -138,6 +145,8 @@ class StreamingLLM:
         """Run tokens through the model, adding them to the history and the cache."""
         for i in range(0, len(tokens), SinkCache.block):
             chunk = tokens[i : i + SinkCache.block]
+            for cache in self.windows:
+                cache.evict_for_space(len(chunk))
             logits = self.model(mx.array([chunk]), cache=self.cache)[:, -1, :]
             mx.eval(logits, [c.state for c in self.cache])
             self.tokens += chunk

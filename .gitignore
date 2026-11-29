@@ -225,3 +225,6 @@ __marimo__/
 # Swift package build (profiling/)
 .build/
 .swiftpm/
+
+# Downloaded external eval datasets (BABILong, LongMemEval)
+experiments/benchmarks/data/

@@ -1,0 +1,171 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='1360' height='820' viewBox='0 0 1360 820'>
+<defs>
+  <filter id='shadow' x='-4%' y='-4%' width='108%' height='114%'>
+    <feDropShadow dx='0' dy='2' stdDeviation='3' flood-color='#0f172a' flood-opacity='0.07'/>
+  </filter>
+  <marker id='arrow' viewBox='0 0 10 10' refX='8.5' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'>
+    <path d='M 0 1.5 L 9 5 L 0 8.5 z' fill='#475569'/>
+  </marker>
+  <marker id='arrow-ctrl' viewBox='0 0 10 10' refX='8.5' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'>
+    <path d='M 0 1.5 L 9 5 L 0 8.5 z' fill='#d97706'/>
+  </marker>
+  <marker id='arrow-db' viewBox='0 0 10 10' refX='8.5' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'>
+    <path d='M 0 1.5 L 9 5 L 0 8.5 z' fill='#059669'/>
+  </marker>
+  <marker id='arrow-llm' viewBox='0 0 10 10' refX='8.5' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'>
+    <path d='M 0 1.5 L 9 5 L 0 8.5 z' fill='#4f46e5'/>
+  </marker>
+</defs>
+<rect width='1360' height='820' fill='#f8fafc'/>
+<text x='72' y='38' fill='#0f172a' font-size='21' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>MacJarvis Environment Pipeline — Local Screen Sensing to StreamingLLM &amp; RAG/RLM</text>
+<text x='72' y='59' fill='#64748b' font-size='12.5' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>100% local on Apple Silicon  •  Graceful TCC degradation  •  Perceptual dHash gating  •  Bounded memory &amp; token rate</text>
+<rect x='72' y='76' width='1260' height='198' rx='14' fill='#eff6ff' stroke='#bfdbfe' stroke-width='1.2'/>
+<text x='88' y='99' fill='#1d4ed8' font-size='11.5' font-weight='700' letter-spacing='0.4' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>STAGE 1  —  NATIVE MACOS SENSING  (Swift MacObserver --daemon, ~4 MB idle / ~125–230 MB Vision OCR)</text>
+<rect x='72' y='326' width='1260' height='198' rx='14' fill='#f5f3ff' stroke='#ddd6fe' stroke-width='1.2'/>
+<text x='412' y='349' fill='#6d28d9' font-size='11.5' font-weight='700' letter-spacing='0.4' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>STAGE 2  —  SCRAPING, PRIVACY &amp; COMPRESSION  (Python core/env/ pipeline)</text>
+<rect x='72' y='580' width='1260' height='210' rx='14' fill='#ecfdf5' stroke='#a7f3d0' stroke-width='1.2'/>
+<text x='88' y='603' fill='#047857' font-size='11.5' font-weight='700' letter-spacing='0.4' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>STAGE 3  —  DURABLE HISTORY H, STREAMING AGENT &amp; ADAPTIVE FEEDBACK</text>
+<rect x='92' y='112' width='255' height='144' rx='10' fill='#ffffff' stroke='#93c5fd' stroke-width='1.5' filter='url(#shadow)'/>
+<path d='M 102 112 H 337 Q 347 112 347 122 V 146 H 92 V 122 Q 92 112 102 112 Z' fill='#dbeafe'/>
+<line x1='92' y1='146' x2='347' y2='146' stroke='#93c5fd' stroke-width='1' opacity='0.5'/>
+<text x='106' y='134' fill='#0f172a' font-size='13.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>1. Window &amp; Idle Poll</text>
+<rect x='277.5' y='120' width='59.5' height='18' rx='9' fill='#eff6ff'/>
+<text x='307.2' y='132.5' fill='#1d4ed8' font-size='10' font-weight='600' font-family='SF Mono, ui-monospace, monospace' text-anchor='middle'>~0.8 ms</text>
+<text x='106' y='164' fill='#475569' font-size='11' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>Zero-popup metadata</text>
+<text x='106.0' y='183.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• NSWorkspace frontmost app</text>
+<text x='106.0' y='199.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• CGWindowList z-order &amp; titles</text>
+<text x='106.0' y='216.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• CGEventSource idle seconds</text>
+<text x='106.0' y='232.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Self RSS (task_vm_info)</text>
+<rect x='397' y='112' width='255' height='144' rx='10' fill='#ffffff' stroke='#fca5a5' stroke-width='1.5' filter='url(#shadow)'/>
+<path d='M 407 112 H 642 Q 652 112 652 122 V 146 H 397 V 122 Q 397 112 407 112 Z' fill='#fee2e2'/>
+<line x1='397' y1='146' x2='652' y2='146' stroke='#fca5a5' stroke-width='1' opacity='0.5'/>
+<text x='411' y='134' fill='#0f172a' font-size='13.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>2. Privacy Gate</text>
+<rect x='576.0' y='120' width='66.0' height='18' rx='9' fill='#fef2f2'/>
+<text x='609.0' y='132.5' fill='#b91c1c' font-size='10' font-weight='600' font-family='SF Mono, ui-monospace, monospace' text-anchor='middle'>0 pixels</text>
+<text x='411' y='164' fill='#475569' font-size='11' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>Blocks capture before pixels</text>
+<text x='411.0' y='183.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Bundle denylist (1Password,</text>
+<text x='411.0' y='199.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>  Keychain, Passwords, etc.)</text>
+<text x='411.0' y='216.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Private / Incognito titles</text>
+<text x='411.0' y='232.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• User metadata-only apps</text>
+<rect x='702' y='112' width='275' height='144' rx='10' fill='#ffffff' stroke='#93c5fd' stroke-width='1.5' filter='url(#shadow)'/>
+<path d='M 712 112 H 967 Q 977 112 977 122 V 146 H 702 V 122 Q 702 112 712 112 Z' fill='#dbeafe'/>
+<line x1='702' y1='146' x2='977' y2='146' stroke='#93c5fd' stroke-width='1' opacity='0.5'/>
+<text x='716' y='134' fill='#0f172a' font-size='13.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>3. Perceptual dHash Gate</text>
+<rect x='901.0' y='120' width='66.0' height='18' rx='9' fill='#eff6ff'/>
+<text x='934.0' y='132.5' fill='#1d4ed8' font-size='10' font-weight='600' font-family='SF Mono, ui-monospace, monospace' text-anchor='middle'>0 ms OCR</text>
+<text x='716' y='164' fill='#475569' font-size='11' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>ScreenCaptureKit + 9x8 gray hash</text>
+<text x='716.0' y='183.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Capture target window only</text>
+<text x='716.0' y='199.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Downscale to budget max_width</text>
+<text x='716.0' y='216.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• 64-bit dHash (~2–3 ms)</text>
+<text x='716.0' y='232.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Skip OCR if Hamming &lt;= θ</text>
+<rect x='1027' y='112' width='285' height='144' rx='10' fill='#ffffff' stroke='#93c5fd' stroke-width='1.5' filter='url(#shadow)'/>
+<path d='M 1037 112 H 1302 Q 1312 112 1312 122 V 146 H 1027 V 122 Q 1027 112 1037 112 Z' fill='#dbeafe'/>
+<line x1='1027' y1='146' x2='1312' y2='146' stroke='#93c5fd' stroke-width='1' opacity='0.5'/>
+<text x='1041' y='134' fill='#0f172a' font-size='13.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>4. Local OCR &amp; AX Tree</text>
+<rect x='1229.5' y='120' width='72.5' height='18' rx='9' fill='#eff6ff'/>
+<text x='1265.8' y='132.5' fill='#1d4ed8' font-size='10' font-weight='600' font-family='SF Mono, ui-monospace, monospace' text-anchor='middle'>Local ANE</text>
+<text x='1041' y='164' fill='#475569' font-size='11' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>Apple Vision Neural Engine</text>
+<text x='1041.0' y='183.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• AX tree BFS if AX trusted</text>
+<text x='1041.0' y='199.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• VNRecognizeTextRequest local</text>
+<text x='1041.0' y='216.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Mode: fast (~65ms) or accurate</text>
+<text x='1041.0' y='232.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Reading-order row grouping</text>
+<line x1='347' y1='184.0' x2='395' y2='184.0' stroke='#475569' stroke-width='2' marker-end='url(#arrow)'/>
+<line x1='652' y1='184.0' x2='700' y2='184.0' stroke='#475569' stroke-width='2' marker-end='url(#arrow)'/>
+<line x1='977' y1='184.0' x2='1025' y2='184.0' stroke='#475569' stroke-width='2' marker-end='url(#arrow)'/>
+<path d='M 1170 256 V 300 H 225 V 360' fill='none' stroke='#475569' stroke-width='2' marker-end='url(#arrow)'/>
+<path d='M 840 256 V 300' fill='none' stroke='#475569' stroke-width='1.8' stroke-dasharray='5,4'/>
+<rect x='446.0' y='290.0' width='498.0' height='20' rx='10' fill='#ffffff' stroke='#94a3b8' stroke-width='1'/>
+<text x='695.0' y='303.5' fill='#334155' font-size='10.5' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='middle'>Raw window metadata + AX/OCR text + 64-bit dHash  (dHash skip bypasses OCR)</text>
+<rect x='92' y='362' width='270' height='144' rx='10' fill='#ffffff' stroke='#c4b5fd' stroke-width='1.5' filter='url(#shadow)'/>
+<path d='M 102 362 H 352 Q 362 362 362 372 V 396 H 92 V 372 Q 92 362 102 362 Z' fill='#ede9fe'/>
+<line x1='92' y1='396' x2='362' y2='396' stroke='#c4b5fd' stroke-width='1' opacity='0.5'/>
+<text x='106' y='384' fill='#0f172a' font-size='13.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>5. App Scraper Registry</text>
+<rect x='273.0' y='370' width='79.0' height='18' rx='9' fill='#f5f3ff'/>
+<text x='312.5' y='382.5' fill='#6d28d9' font-size='10' font-weight='600' font-family='SF Mono, ui-monospace, monospace' text-anchor='middle'>Extensible</text>
+<text x='106' y='414' fill='#475569' font-size='11' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>Plugin dispatch by bundle_id</text>
+<text x='106.0' y='433.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Tier 1: Browser, IDE (+git),</text>
+<text x='106.0' y='449.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>  Terminal (ps/lsof), Notes/PDF,</text>
+<text x='106.0' y='466.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>  Slack/Mail, Finder</text>
+<text x='106.0' y='482.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Tier 2: Generic Fallback (any app)</text>
+<rect x='412' y='362' width='255' height='144' rx='10' fill='#ffffff' stroke='#fca5a5' stroke-width='1.5' filter='url(#shadow)'/>
+<path d='M 422 362 H 657 Q 667 362 667 372 V 396 H 412 V 372 Q 412 362 422 362 Z' fill='#fee2e2'/>
+<line x1='412' y1='396' x2='667' y2='396' stroke='#fca5a5' stroke-width='1' opacity='0.5'/>
+<text x='426' y='384' fill='#0f172a' font-size='13.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>6. Secret &amp; PII Redactor</text>
+<rect x='603.0' y='370' width='54.0' height='18' rx='9' fill='#fef2f2'/>
+<text x='630.0' y='382.5' fill='#b91c1c' font-size='10' font-weight='600' font-family='SF Mono, ui-monospace, monospace' text-anchor='middle'>Pre-DB</text>
+<text x='426' y='414' fill='#475569' font-size='11' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>Local regex + Luhn scrub</text>
+<text x='426.0' y='433.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Scrubs API keys (sk-, ghp_,</text>
+<text x='426.0' y='449.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>  AKIA, xoxb-), JWTs, PEMs</text>
+<text x='426.0' y='466.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Scrubs SSNs &amp; Luhn cards</text>
+<text x='426.0' y='482.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Replaces -&gt; [REDACTED:TYPE]</text>
+<rect x='717' y='362' width='275' height='144' rx='10' fill='#ffffff' stroke='#c4b5fd' stroke-width='1.5' filter='url(#shadow)'/>
+<path d='M 727 362 H 982 Q 992 362 992 372 V 396 H 717 V 372 Q 717 362 727 362 Z' fill='#ede9fe'/>
+<line x1='717' y1='396' x2='992' y2='396' stroke='#c4b5fd' stroke-width='1' opacity='0.5'/>
+<text x='731' y='384' fill='#0f172a' font-size='13.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>7. Dedup &amp; Delta Engine</text>
+<rect x='903.0' y='370' width='79.0' height='18' rx='9' fill='#f5f3ff'/>
+<text x='942.5' y='382.5' fill='#6d28d9' font-size='10' font-weight='600' font-family='SF Mono, ui-monospace, monospace' text-anchor='middle'>Delta-only</text>
+<text x='731' y='414' fill='#475569' font-size='11' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>2-stage compression</text>
+<text x='731.0' y='433.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Window dHash skip check</text>
+<text x='731.0' y='449.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Line-set Jaccard similarity</text>
+<text x='731.0' y='466.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Emits only newly added lines</text>
+<text x='731.0' y='482.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Cuts token rate ~80–95%</text>
+<rect x='1042' y='362' width='270' height='144' rx='10' fill='#ffffff' stroke='#c4b5fd' stroke-width='1.5' filter='url(#shadow)'/>
+<path d='M 1052 362 H 1302 Q 1312 362 1312 372 V 396 H 1042 V 372 Q 1042 362 1052 362 Z' fill='#ede9fe'/>
+<line x1='1042' y1='396' x2='1312' y2='396' stroke='#c4b5fd' stroke-width='1' opacity='0.5'/>
+<text x='1056' y='384' fill='#0f172a' font-size='13.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>8. Stream Formatter</text>
+<rect x='1229.5' y='370' width='72.5' height='18' rx='9' fill='#f5f3ff'/>
+<text x='1265.8' y='382.5' fill='#6d28d9' font-size='10' font-weight='600' font-family='SF Mono, ui-monospace, monospace' text-anchor='middle'>~4 ch/tok</text>
+<text x='1056' y='414' fill='#475569' font-size='11' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>Token-budgeted text blocks</text>
+<text x='1056.0' y='433.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Compact [OBS iso] header</text>
+<text x='1056.0' y='449.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Key-value structured meta</text>
+<text x='1056.0' y='466.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Delta/content body clipped</text>
+<text x='1056.0' y='482.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Pointer to full obs_id in DB</text>
+<line x1='362' y1='434.0' x2='410' y2='434.0' stroke='#475569' stroke-width='2' marker-end='url(#arrow)'/>
+<line x1='667' y1='434.0' x2='715' y2='434.0' stroke='#475569' stroke-width='2' marker-end='url(#arrow)'/>
+<line x1='992' y1='434.0' x2='1040' y2='434.0' stroke='#475569' stroke-width='2' marker-end='url(#arrow)'/>
+<rect x='92' y='616' width='355' height='156' rx='10' fill='#ffffff' stroke='#fcd34d' stroke-width='1.5' filter='url(#shadow)'/>
+<path d='M 102 616 H 437 Q 447 616 447 626 V 650 H 92 V 626 Q 92 616 102 616 Z' fill='#fef3c7'/>
+<line x1='92' y1='650' x2='447' y2='650' stroke='#fcd34d' stroke-width='1' opacity='0.5'/>
+<text x='106' y='638' fill='#0f172a' font-size='13.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>Adaptive Compute Controller</text>
+<rect x='377.5' y='624' width='59.5' height='18' rx='9' fill='#fffbeb'/>
+<text x='407.2' y='636.5' fill='#b45309' font-size='10' font-weight='600' font-family='SF Mono, ui-monospace, monospace' text-anchor='middle'>Control</text>
+<text x='106' y='668' fill='#475569' font-size='11' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>Sets CaptureBudget from Mac load</text>
+<text x='106.0' y='687.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Profiles: rich / balanced / low_power / minimal</text>
+<text x='106.0' y='703.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Knobs: poll_interval, ocr_level, ocr_max_width,</text>
+<text x='106.0' y='720.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>  dhash_threshold, max_text_chars</text>
+<text x='106.0' y='736.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Daemon reset reclaims ~185 MB Vision RAM -&gt; 4 MB</text>
+<rect x='497' y='616' width='415' height='156' rx='10' fill='#ffffff' stroke='#6ee7b7' stroke-width='1.5' filter='url(#shadow)'/>
+<path d='M 507 616 H 902 Q 912 616 912 626 V 650 H 497 V 626 Q 497 616 507 616 Z' fill='#d1fae5'/>
+<line x1='497' y1='650' x2='912' y2='650' stroke='#6ee7b7' stroke-width='1' opacity='0.5'/>
+<text x='511' y='638' fill='#0f172a' font-size='13.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>Local True History DB (H)  —  SQLite + FTS5</text>
+<rect x='823.0' y='624' width='79.0' height='18' rx='9' fill='#ecfdf5'/>
+<text x='862.5' y='636.5' fill='#047857' font-size='10' font-weight='600' font-family='SF Mono, ui-monospace, monospace' text-anchor='middle'>SQLite WAL</text>
+<text x='511' y='668' fill='#475569' font-size='11' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>Formatted RAG index &amp; RLM Python REPL store</text>
+<text x='511.0' y='687.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• observations + FTS5 BM25 full-text index (&lt;1 ms)</text>
+<text x='511.0' y='703.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• sessions table coalesces contiguous work dwell time</text>
+<text x='511.0' y='720.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• observation_embeddings ready for local MLX vectors</text>
+<text x='511.0' y='736.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• rlm_tools(): search_history, get_timeline, get_recent</text>
+<rect x='962' y='616' width='350' height='156' rx='10' fill='#ffffff' stroke='#a5b4fc' stroke-width='1.5' filter='url(#shadow)'/>
+<path d='M 972 616 H 1302 Q 1312 616 1312 626 V 650 H 962 V 626 Q 962 616 972 616 Z' fill='#e0e7ff'/>
+<line x1='962' y1='650' x2='1312' y2='650' stroke='#a5b4fc' stroke-width='1' opacity='0.5'/>
+<text x='976' y='638' fill='#0f172a' font-size='13.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>StreamingLLM Agent Harness</text>
+<rect x='1210.0' y='624' width='92.0' height='18' rx='9' fill='#eef2ff'/>
+<text x='1256.0' y='636.5' fill='#3730a3' font-size='10' font-weight='600' font-family='SF Mono, ui-monospace, monospace' text-anchor='middle'>Infinite ctx</text>
+<text x='976' y='668' fill='#475569' font-size='11' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>Fixed KV cache + menu bar UX</text>
+<text x='976.0' y='687.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Consumes compact text deltas in recent window</text>
+<text x='976.0' y='703.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Evicts stale tokens; queries H via RLM sub-agent</text>
+<text x='976.0' y='720.0' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Local-only: recommends searches, never browses</text>
+<text x='976.0' y='736.5' fill='#334155' font-size='11.2' font-weight='400' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='start'>• Menu bar icon + proactive help notifications</text>
+<line x1='810' y1='506' x2='810' y2='614' stroke='#059669' stroke-width='2.2' marker-end='url(#arrow-db)'/>
+<rect x='717.8' y='542.0' width='184.4' height='20' rx='10' fill='#ecfdf5' stroke='#6ee7b7' stroke-width='1'/>
+<text x='810.0' y='555.5' fill='#047857' font-size='10.5' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='middle'>Store obs + update session</text>
+<line x1='1155' y1='506' x2='1155' y2='614' stroke='#4f46e5' stroke-width='2.2' marker-end='url(#arrow-llm)'/>
+<rect x='1082.0' y='542.0' width='146.0' height='20' rx='10' fill='#eef2ff' stroke='#a5b4fc' stroke-width='1'/>
+<text x='1155.0' y='555.5' fill='#3730a3' font-size='10.5' font-weight='600' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='middle'>Formatted text delta</text>
+<line x1='914' y1='694' x2='960' y2='694' stroke='#059669' stroke-width='2' marker-start='url(#arrow-db)' marker-end='url(#arrow-db)'/>
+<text x='937' y='684' fill='#047857' font-size='9.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='middle'>RLM</text>
+<text x='937' y='710' fill='#047857' font-size='9.5' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='middle'>RAG</text>
+<path d='M 92 694 H 34 V 184 H 90' fill='none' stroke='#d97706' stroke-width='2.2' stroke-dasharray='6,4' marker-end='url(#arrow-ctrl)'/>
+<path d='M 34 434 H 90' fill='none' stroke='#d97706' stroke-width='2.2' stroke-dasharray='6,4' marker-end='url(#arrow-ctrl)'/>
+<text x='21' y='434' fill='#b45309' font-size='11' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif' text-anchor='middle' transform='rotate(-90 21 434)'>CaptureBudget Knobs (poll rate, OCR level, width, reset)</text>
+</svg>

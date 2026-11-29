@@ -1,0 +1,199 @@
+\section{Zero-Root Telemetry, Early Profiling Probes, and StreamingLLM Verification}
+\label{app:telemetry}
+
+\subsection{Zero-Root Apple Silicon Hardware Telemetry and Physical Sensor Provenance}
+
+Earlier exploratory work assumed on-die temperatures, fan RPM, and GPU utilization required root (\texttt{powermetrics}). In \texttt{experiments/study/telemetry.py}, we verified that all telemetry domains are accessible without root privileges on macOS 26.5.2 (Apple M4 Pro) from an unsandboxed local process (full struct layouts, FourCC keys, and App Sandbox/TCC rules are documented in \texttt{wiki/concepts/macos-telemetry.md}). Crucially, live \texttt{ioreg}/\texttt{IODeviceTree} inspection on our M4 Pro combined with Apple Silicon board schematics and side-channel literature~\citep{chawla2024applesmc} separates \emph{explicit physical hardware sensors} from \emph{analytical firmware models} and \emph{kernel software counters}:
+
+\begin{itemize}
+  \item \textbf{Board-level fans \& total system power (\texttt{AppleSMC} IOKit user client --- \emph{explicit physical sensors}):} Reads FourCC keys from Apple Silicon's embedded RTKit SMC coprocessor (\texttt{smc@C600000}/\texttt{iop-smc-nub}) via \texttt{IOConnectCallStructMethod} (selector~2, \texttt{kSMCGetKeyInfo=9} then \texttt{kSMCReadKey=5}), returning 32-bit little-endian floats (\texttt{flt }). \texttt{F0Ac}/\texttt{F1Ac} read built-in \textbf{Hall-effect tachometer sensors} inside the two 4-pin brushless DC blower fans (\texttt{JE500} header \texttt{FAN\_0\_TACH} pulses counted by SMC). \texttt{PSTR} (total laptop Watts, including display backlight, SSD, and VRMs) is computed by SMC firmware from physical board \textbf{milliohm shunt resistors} (\texttt{*\_ISNS}), \textbf{INA current-sense amplifiers}, charger current monitors (\texttt{AMON}/\texttt{BMON}), and rail voltage sense routed to the PMU/SMC EADC.
+  \item \textbf{On-die silicon \& battery temperatures (\texttt{IOHIDEventSystemClient} --- \emph{explicit physical sensors}):} Enumerates Apple vendor HID temperature services (\texttt{PrimaryUsagePage=0xFF00}, \texttt{PrimaryUsage=5}) and polls \texttt{IOHIDServiceClientCopyEvent} (type~15), replacing \texttt{ProcessInfo.thermalState} and \texttt{pmset -g therm}. On our M4 Pro, \texttt{IODeviceTree} exposes \textbf{three physical Apple PMICs} over MIPI SPMI buses (\texttt{nub-spmi0..2}: \texttt{spmi-abbeyL1}, \texttt{spmi-abbeyF1}, \texttt{spmi-abbeyF2}), generating 75 \texttt{AppleARMPMUTempSensor} nodes under \texttt{AppleSMCKeysEndpoint}: $3\times 14$ on-die \textbf{silicon thermal diodes} (\texttt{PMU tdie1}--\texttt{tdie14}, SMC keys \texttt{TP1b}--\texttt{TPel}), $3\times 8$ board thermistor channels (\texttt{PMU tdev*}), and $3$ fixed ADC calibration references (\texttt{PMU tcal} $\approx 51.8^\circ\text{C}$, excluded from thermal averages). The \texttt{gas gauge battery} services (and \texttt{IOPSCopyPowerSourcesInfo} charge/current/voltage) originate from physical \textbf{NTC thermistors} and a precision-shunt \textbf{coulomb counter} inside the pack's \textbf{Texas Instruments \texttt{bq40z651}} BMS IC (verified via \texttt{ioreg -r -c AppleSmartBattery}). An additional \texttt{NAND CH0 temp} sensor reports SSD controller die temperature ($\sim 32^\circ\text{C}$ idle).
+  \item \textbf{SoC energy model \& DVFS P-states (\texttt{/usr/lib/libIOReport.dylib} --- \emph{firmware model + digital HW registers}):} The same kernel IOKit counter backend used by \texttt{powermetrics}, exposed without \texttt{sudo}. Subscribing to \texttt{Energy Model}, \texttt{GPU Stats / GPU Performance States}, and \texttt{CPU Stats / CPU Core Performance States} and diffing consecutive snapshots via \texttt{IOReportCreateSamplesDelta} yields per-rail Watts (\texttt{CPU Energy}, \texttt{GPU}, \texttt{DRAM}, \texttt{AMCC} memory fabric + \texttt{DCS} DRAM scheduler, and \texttt{ANE}) alongside 15-level GPU P-state residency (\texttt{GPUPH}) and explicitly labeled per-core \texttt{ECPU}/\texttt{PCPU} active residency. Unlike \texttt{PSTR}, \texttt{Energy Model} is \textbf{not} measured by per-block shunt resistors: it is an on-chip analytical energy model derived from digital activity counters, DVFS voltage/frequency states, and calibrated capacitance tables (quantized to $\sim 1$\,mJ; shown to lack data-dependent physical power leakage in TVLA tests~\citep{chawla2024applesmc}). By contrast, \texttt{GPUPH}/\texttt{ECPU}/\texttt{PCPU} histograms come directly from digital hardware DVFS state-residency registers inside \texttt{ApplePMGR}/\texttt{AGXAccelerator}.
+  \item \textbf{XNU Mach VM, swap, pressure, and process footprint (\texttt{libSystem.B.dylib} / \texttt{libproc.dylib} --- \emph{pure OS kernel accounting}):} Public Darwin calls (\texttt{host\_statistics64}, \texttt{sysctlbyname} on \texttt{vm.swapusage} and \texttt{kern.memorystatus\_vm\_pressure\_level}, and \texttt{proc\_pid\_rusage} \texttt{ri\_phys\_footprint}) compute Activity Monitor's exact memory split (16\,KiB pages; \texttt{Memory Used} $=$ App $+$ Wired $+$ Compressed, excluding reclaimable file cache) and capture wired Metal/MLX GPU memory missed by POSIX RSS.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Zero-root Apple Silicon telemetry APIs and their underlying physical sensors or counters verified on M4 Pro (macOS 26.5.2).}
+\label{tab:app-telemetry}
+\small
+\begin{tabularx}{\textwidth}{@{}l l l X@{}}
+\toprule
+\textbf{Domain} & \textbf{Unprivileged API} & \textbf{Physical Sensor?} & \textbf{Hardware Source \& Verified Signals} \\
+\midrule
+SoC die temp & \texttt{IOHID} (\texttt{0xFF00:5}, type 15) & \textbf{Yes} (diodes) & On-die thermal diodes via 3 Apple PMICs (\texttt{spmi-abbeyL1/F1/F2}); \texttt{PMU tdie1}--\texttt{tdie14} ($^\circ$C; \texttt{tcal} excluded) \\
+Battery temp \& SoC & \texttt{IOHID} / \texttt{IOKit.ps} & \textbf{Yes} (NTC + shunt) & TI \texttt{bq40z651} pack BMS (3-series Li-ion): bonded NTC thermistors (\texttt{gas gauge battery}), coulomb counter, cell ADCs \\
+Fan speed & \texttt{AppleSMC} (selector 2) & \textbf{Yes} (Hall tach) & Hall-effect tachometer inside 2 brushless DC blowers (4-pin \texttt{JE500}); \texttt{F0Ac}, \texttt{F1Ac} ($1{,}350$--$5{,}777$\,RPM) \\
+Total laptop power & \texttt{AppleSMC} (selector 2) & \textbf{Yes} (shunt + EADC) & Board milliohm shunts + INA amps + charger \texttt{AMON}/\texttt{BMON} + voltage sense $\rightarrow$ EADC; \texttt{PSTR} (W) \\
+SoC block Watts & \texttt{libIOReport} (\texttt{Energy Model}) & \textbf{No} (FW model) & Analytical PMGR/CLPC model from activity, DVFS V/F, and capacitance tables; \texttt{CPU}, \texttt{GPU}, \texttt{DRAM}, \texttt{AMCC+DCS}, \texttt{ANE} (W) \\
+GPU/CPU P-states & \texttt{libIOReport} (\texttt{GPU/CPU Stats}) & \textbf{Digital HW} & Hardware DVFS state-residency registers in \texttt{ApplePMGR}/\texttt{AGXAccelerator}; \texttt{GPUPH} (15 states), \texttt{ECPU}/\texttt{PCPU} active \% \\
+Unified memory & \texttt{host\_statistics64}, \texttt{sysctl}, \texttt{libproc} & \textbf{No} (XNU kernel) & Mach VM page queues (16\,KiB), WKdm/LZ4 compress/swap MB/s, \texttt{vm.swapusage}, \texttt{ri\_phys\_footprint} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Early Pre-Model Bottleneck Probes and Pressure Axes}
+\label{app:early-probes}
+
+Before loading a full LLM onto a 24\,GB laptop already holding $19.4$--$19.5$\,GiB in use ($7.25$/$8.00$\,GiB swap), we ran lightweight pre-model probes (\texttt{experiments/bottlenecks/}, \texttt{experiments/pressure/}) to characterize host sensors and OS memory-release semantics:
+\begin{itemize}
+  \item \textbf{Compression rate leads OS pressure:} A $64$\,MB copy triggered $509$\,MB/s VM compression and a $32$\,MB copy ($57$\,GB/s payload) hit $1{,}453$\,MB/s compression within one sample while \texttt{memorystatus\_vm\_pressure\_level} stayed \texttt{Normal} and \texttt{pmset -g therm} stayed silent. Stopping the copy thread completed in $0.11$\,ms.
+  \item \textbf{Memory release semantics:} Dropping a Python \texttt{bytearray} plus \texttt{gc.collect()} and \texttt{malloc\_zone\_pressure\_relief} did \emph{not} reduce process footprint ($25$\,MB $\rightarrow$ $25$\,MB), whereas \texttt{munmap} returned anonymous pages within $0.3$\,ms ($33 \rightarrow 25$\,MB). For MLX tensors, \texttt{mx.clear\_cache()} is the effective release primitive ($0.12$\,ms synthetic, $28.9$\,ms on 8K-context 4B).
+  \item \textbf{CPU vs.\ GPU QoS divergence:} On a pure-CPU integer spin ($0.6$\,s), \texttt{QOS\_CLASS\_BACKGROUND} completed $2.8$--$3.3$\,M iterations versus $16.6$--$17.1$\,M for Utility and User-Interactive ($\sim 6\times$ reduction), even though aggregate host CPU \% barely moved. By contrast, Experiment~2 showed Background QoS has zero throttling effect on MLX Metal GPU decode.
+  \item \textbf{Synthetic MLX knobs (\texttt{experiments/pressure/mlx\_knobs.py}):} Default MLX memory limit was $22.8$\,GiB (and a $16$\,MB allocation succeeded even with \texttt{mx.set\_memory\_limit(8 MB)}, so the limit is not a hard refusal ceiling). Steady-state 256-token \texttt{SinkCache} eviction on a $16.8$\,MB window took $2.2$--$3.7$\,ms after a $36.8$\,ms initial Metal compile.
+\end{itemize}
+
+\subsection{StreamingLLM Harness and RoPE Position Verification}
+\label{app:streaming-verify}
+
+First runs of \texttt{core/harness/streaming.py} and \texttt{core/runtime/loading.py} on \texttt{Qwen3.5-4B-MLX-4bit} (\texttt{wiki/experiments/streaming-harness-qwen35-4b.md}) verified:
+\begin{itemize}
+  \item \textbf{Unbounded MLX buffer cache hazard:} Feeding $12{,}000$ tokens with no cache cap grew a single 4B process to $12.45$\,GB ($9.59$\,GB in MLX's reusable buffer cache). Setting \texttt{mx.set\_cache\_limit(256 MB)} held footprint steady at $3.3$--$3.65$\,GB at $\sim 13\%$ decode-speed cost ($70.7 \rightarrow 61.3$\,tok/s).
+  \item \textbf{Cache-relative RoPE accuracy:} Rotating surviving keys backward on eviction (\texttt{SinkCache.evict\_for\_space}) matched an independent reference implementation with mean next-token KL divergence $0.00273$ across a $24{,}000$-token stream ($61/61$ identical top-1 tokens) and $0.0$ max logit error prior to eviction. While building \texttt{SinkCache}, we also identified three bugs in MLX 0.32.5's \texttt{mx.fast.rope} (negative offsets on multi-token sequences, non-contiguous slices, and per-batch offset arrays), mitigated by applying scalar negative offsets to contiguous single-token-expanded views.
+  \item \textbf{Bounded eviction behavior:} In a multi-turn 8K-budget chat, an early secret code was recalled at $6{,}268$ tokens and cleanly forgotten by $18{,}621$ tokens while KV memory stayed flat at $0.30$\,GB ($3.3$\,GB total process footprint).
+\end{itemize}
+
+\section{Environment Layer and Screen Observation Architecture}
+\label{app:env}
+
+\macjarvis{} models the user's macOS desktop as an RL-style environment (\texttt{core/env/}) that continuously transforms heterogeneous GUI activity into compact, privacy-filtered text observations for StreamingLLM and a locally indexed true-history database $\hist$ for RLM and RAG. The complete pipeline is shown in Figure~\ref{fig:env-flowchart} and documented in \texttt{DESIGN\_LOG.md}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/env_pipeline_flowchart.png}
+  \caption{End-to-end architecture of the \macjarvis{} environment layer: native Swift \texttt{MacObserver} sensing daemon (Stage~1), Python scraping/redaction/compression pipeline (Stage~2), and downstream SQLite+FTS5 history DB $\hist$, StreamingLLM harness, and adaptive compute feedback loop (Stage~3).}
+  \label{fig:env-flowchart}
+\end{figure}
+
+\subsection{Two-Runtime Split and Graceful TCC Degradation}
+
+Rather than installing heavy Python bindings (\texttt{pyobjc}, \texttt{Pillow}, or Tesseract) into the runtime environment, sensing is split between:
+\begin{enumerate}
+  \item \textbf{\texttt{MacObserver} (\texttt{core/env/native/MacObserver/}):} A zero-dependency compiled Swift 6 release binary run in persistent \texttt{--daemon} JSON-lines mode inside per-request \texttt{autoreleasepool} blocks. It wraps \texttt{NSWorkspace}, \texttt{CGWindowListCopyWindowInfo}, \texttt{CGEventSource} idle time, bounded \texttt{AXUIElement} BFS traversal (max 250 nodes, depth 12, 50\,ms timeout), \texttt{ScreenCaptureKit} single-window capture (\texttt{SCScreenshotManager}), 64-bit grayscale perceptual difference hashing (\texttt{dHash}), local Apple \texttt{Vision} OCR (\texttt{VNRecognizeTextRequest}) with spatial reading-order row reconstruction, and \texttt{task\_vm\_info} self-RSS reporting.
+  \item \textbf{Python Environment Orchestrator (\texttt{core/env/}):} Uses Python standard library only (\texttt{sqlite3}, \texttt{subprocess}, \texttt{re}, \texttt{json}) to run pre-capture privacy gating, extensible application scrapers, local secret/PII redaction, two-stage deduplication and delta extraction, StreamingLLM formatting, and SQLite WAL + FTS5 persistence.
+\end{enumerate}
+
+The pipeline checks macOS Transparency, Consent, and Control (TCC) entitlements non-blockingly and automatically selects the richest permitted extraction tier without triggering surprise system dialogs:
+\[
+  \text{AX Tree (if trusted)} \;\succ\; \text{Zero-Popup App Scraper (\texttt{ps}/\texttt{lsof}/\texttt{git})} \;\succ\; \text{dHash-Gated Vision OCR} \;\succ\; \text{Window Metadata}.
+\]
+Optional AppleScript queries (\texttt{osascript}) are disabled by default (\texttt{allow\_applescript=False}) so the agent never pops up unexpected Automation permission prompts.
+
+\subsection{Privacy Gate, Local Redaction, and Extensible App Scrapers}
+
+Privacy is enforced at two boundaries (\texttt{core/env/privacy.py}): (1) a \textbf{pre-capture gate} blocks password managers (\texttt{1Password}, \texttt{Bitwarden}, \texttt{LastPass}, \texttt{KeePassXC}, \texttt{Apple Passwords}, \texttt{Keychain Access}), \texttt{Private Browsing}/\texttt{Incognito} window titles, and user-configured \texttt{metadata\_only\_bundle\_ids} before any screenshot or OCR occurs ($0$\,ms capture/OCR); and (2) a \textbf{post-scrape scrubber} replaces PEM private keys, API keys (\texttt{sk-}, \texttt{ghp\_}, \texttt{AKIA}, \texttt{xoxb-}), JWTs, SSNs, and Luhn-validated credit card numbers with \texttt{[REDACTED:TYPE]} before persistence.
+
+Windows are dispatched through \texttt{ScraperRegistry} (\texttt{core/env/scrapers/}) by descending priority: six built-in Tier-1 scrapers cover Browsers (Safari/Chrome/Arc/Brave/Firefox), IDEs (Cursor/VS~Code/Xcode + local \texttt{git} branch/dirty count), Terminals (iTerm2/Terminal/Ghostty/Warp via zero-popup \texttt{ps}+\texttt{lsof} child-process inspection), Notes/PDFs (Notion/Notes/Obsidian/Preview + \texttt{lsof} PDF path and page parsing), Communication (Slack channel/workspace/unread parsing, Messages, Outlook/Mail), and Finder. Any unrecognized application is handled automatically by \texttt{GenericFallbackScraper} (priority 0) using window metadata, AX (if trusted), and dHash-gated Apple Vision OCR. Adding a new custom app scraper requires subclassing \texttt{BaseScraper} ($\sim 30$ lines) with \texttt{@register\_scraper} (\texttt{core/env/scrapers/README.md}).
+
+\subsection{Two-Stage Deduplication and Formatted True History DB ($\hist$)}
+
+To prevent repetitive screen polling from saturating StreamingLLM's 8K KV window, \texttt{core/env/dedup.py} applies two-stage compression: (1) per-window 64-bit dHash comparison inside Swift (skipping OCR whenever Hamming distance $\le \theta$, default 4 bits), followed by (2) normalized line-set Jaccard similarity ($\ge 0.90$) and newly-added-line delta extraction (\texttt{extract\_delta\_lines}) in Python.
+
+All observations are stored locally in \texttt{\textasciitilde/.macjarvis/history.db} (\texttt{core/env/store.py}, SQLite WAL mode) across four tables: \texttt{observations}, an automatically synchronized \texttt{FTS5} (\texttt{porter unicode61}) virtual table (\texttt{observations\_fts}) supporting BM25-ranked search, a \texttt{sessions} table that coalesces contiguous dwell time per \texttt{context\_key} even across deduplicated ticks, and a pre-provisioned \texttt{observation\_embeddings} table ready for local dense MLX embeddings. \texttt{MacEnvironment.rlm\_tools()} exposes read-only Python functions (\texttt{search\_history}, \texttt{get\_recent}, \texttt{get\_timeline}, \texttt{get\_observation}, \texttt{get\_app\_summary}, \texttt{db\_stats}) directly for an RLM sandboxed Python REPL.
+
+\section{Local Apple Vision OCR and Environment Sensing Benchmarks}
+\label{app:env-bench}
+
+All environment benchmarks were collected live on the same Apple M4 Pro (24\,GB, macOS 26.5.2, \texttt{CGPreflightScreenCaptureAccess = true}, \texttt{AXIsProcessTrusted = false}) with no LLM weights loaded (\texttt{experiments/env/benchmark.py}).
+
+\subsection{Extraction Latency and Daemon Memory Reclaim by Tier}
+
+Figure~\ref{fig:env-latency} and Table~\ref{tab:env-tiers} measure warm \texttt{--daemon} latencies and RSS across extraction tiers on a live Cursor window ($1719\times 867$\,pt / $3438\times 1734$\,px Retina). Metadata polling takes $0.79$--$1.29$\,ms at $4.4$\,MB RSS; dHash skipping takes $67.8$\,ms with $0$\,ms OCR; and Vision \texttt{.fast} at native Retina completes in $132.2$\,ms ($59.3$\,ms OCR, $128$\,MB RSS). Switching to \texttt{CaptureBudget.preset("minimal")} recycles the Swift daemon in $74.7$\,ms, immediately reclaiming $251.5$\,MB of Apple Vision memory ($255.3 \rightarrow 3.8$\,MB RSS).
+
+\begin{table}[H]
+\centering
+\caption{Measured latency and memory footprint by sensing tier (Cursor window, median of 5--20 warm daemon trials).}
+\label{tab:env-tiers}
+\small
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Sensing Tier} & \textbf{Total (ms)} & \textbf{Cap (ms)} & \textbf{dHash (ms)} & \textbf{OCR (ms)} & \textbf{Chars} & \textbf{Conf} & \textbf{RSS (MB)} \\
+\midrule
+Metadata snapshot (\texttt{--daemon}) & \textbf{1.29} & --- & --- & --- & --- & --- & \textbf{4.4} \\
+dHash skip (unchanged window) & \textbf{67.8} & 56.5 & 2.6 & \textbf{0.0} & --- & --- & 126 \\
+Vision \texttt{.fast} @ 960\,px & 73.5 & 50.0 & 3.0 & 15.3 & 79 & 0.50 & 128 \\
+Vision \texttt{.fast} @ 1280\,px & 120.2 & 47.5 & 3.0 & 66.8 & 2,730 & 0.50 & 114 \\
+Vision \texttt{.fast} @ native Retina & \textbf{132.2} & 54.8 & 14.0 & \textbf{59.3} & \textbf{4,221} & 0.50 & \textbf{128} \\
+Vision \texttt{.accurate} @ 960\,px & 664.0 & 58.6 & 3.0 & 549.9 & 4,006 & 0.95 & 215 \\
+Vision \texttt{.accurate} @ 1280\,px & \textbf{703.7} & 56.0 & 3.0 & 643.1 & \textbf{4,190} & \textbf{0.95} & 234 \\
+Vision \texttt{.accurate} @ native Retina & 674.3 & 61.1 & 14.0 & 650.5 & 3,909 & 0.91 & 255 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/env_latency_breakdown.png}
+  \caption{Extraction latency breakdown (capture, 64-bit dHash, and local Apple Vision OCR) and observer physical memory footprint across tiers, plus $251.5$\,MB daemon-reset memory reclaim.}
+  \label{fig:env-latency}
+\end{figure}
+
+\subsection{Empirical Discovery: Apple Vision OCR Resolution vs.\ Word Recall Pareto Curve}
+
+Evaluating a $2 \times 4$ grid (\texttt{.fast}/\texttt{.accurate} $\times$ 720\,px, 960\,px, 1280\,px, native Retina) across four real open desktop windows (Cursor, Notion, Safari, ChatGPT) against \texttt{.accurate @ native Retina} uncovered a counterintuitive property of Apple Vision (Figure~\ref{fig:env-pareto}, Table~\ref{tab:env-pareto}): \emph{downscaling severely degrades \texttt{.fast} recall}. At 720\,px and 960\,px, \texttt{.fast} averaged only $2\%$ and $7\%$ word recall ($0\%$ on dark-mode Cursor), and $44\%$ at 1280\,px with garbled output. Running \texttt{.fast} at \textbf{native Retina (\texttt{max\_width = 0})} jumped recall to $90.8\%$ (Cursor), $94.7\%$ (Notion), and $95.7\%$ (ChatGPT) in $114$--$143$\,ms---over $5\times$ faster than \texttt{.accurate}. On Safari's small serif body text, \texttt{.accurate @ 1280\,px} achieved $96.7\%$ recall ($96\%$ mean across all 4 apps, confidence $0.95$--$0.98$). Consequently, we calibrated \texttt{balanced} to \texttt{.fast @ native Retina} and \texttt{rich} to \texttt{.accurate @ 1280\,px}.
+
+\begin{table}[H]
+\centering
+\caption{Word-level recall (\%) relative to \texttt{.accurate @ native Retina} across 4 live desktop applications.}
+\label{tab:env-pareto}
+\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{OCR Mode \& Width} & \textbf{4-App Mean} & \textbf{Cursor} & \textbf{Notion} & \textbf{Safari} & \textbf{ChatGPT} & \textbf{Total Latency} \\
+\midrule
+\texttt{.fast} @ 720\,px & 2\% & 0.0\% & 1.5\% & 6.0\% & 0.5\% & 73--94\,ms \\
+\texttt{.fast} @ 960\,px & 7\% & 0.0\% & 1.9\% & 19.2\% & 6.5\% & 75--94\,ms \\
+\texttt{.fast} @ 1280\,px & 44\% & 14.0\% & 34.0\% & 71.5\% & 55.9\% & 95--130\,ms \\
+\texttt{.fast} @ native Retina & \textbf{73\% (93.7\% ex-Safari)} & \textbf{90.8\%} & \textbf{94.7\%} & 9.3\% & \textbf{95.7\%} & \textbf{114--143\,ms} \\
+\texttt{.accurate} @ 720\,px & 70\% & 55.0\% & 79.0\% & 83.4\% & 67.2\% & 313--602\,ms \\
+\texttt{.accurate} @ 960\,px & 92\% & 85.5\% & 93.1\% & 94.7\% & 97.9\% & 336--616\,ms \\
+\texttt{.accurate} @ 1280\,px & \textbf{96\%} & \textbf{94.7\%} & \textbf{97.0\%} & \textbf{96.7\%} & \textbf{97.9\%} & \textbf{386--842\,ms} \\
+\texttt{.accurate} @ native Retina & 100\% (ref) & 100\% & 100\% & 100\% & 100\% & 417--704\,ms \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/env_ocr_pareto.png}
+  \caption{Apple Vision local OCR speed vs.\ word recall across 4 real open apps (left) and mean word recall by capture width (right), identifying \texttt{.fast @ native Retina} and \texttt{.accurate @ 1280\,px} as the two calibrated Pareto operating points.}
+  \label{fig:env-pareto}
+\end{figure}
+
+\subsection{Live 28-Tick Trace, Multi-App Scrape, and FTS5 Retrieval}
+
+Over a 28-tick live trace across Notion, Cursor, Safari, an unchanged focus return, and a transition to \texttt{minimal} budget at tick~25 (Figure~\ref{fig:env-trace}): OCR ran on only 3 of 28 ticks (\textbf{$-89.3\%$ OCR runs}, 21 dHash skips); emitted tokens dropped from $14{,}156$ (naive polling) to $1{,}367$ (\textbf{$-90.3\%$ tokens}); and daemon RSS peaked at $141.9$\,MB before dropping immediately to $4.1$\,MB in \texttt{minimal} mode. Simultaneously, \texttt{TerminalScraper} extracted iTerm's exact \texttt{cwd} and \texttt{ssh}/\texttt{cloudflared} command with zero Automation prompts, \texttt{PrivacyPolicy} blocked Slack before pixel capture ($0.0$\,ms capture/OCR), and all 6 live SQLite FTS5 BM25 queries (\texttt{MacJarvis}, \texttt{StreamingLLM}, \texttt{Safari}, \texttt{sandboxing}, \texttt{inference}, \texttt{Cursor}) returned relevant hits in \textbf{$0.074$--$0.551$\,ms}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/env_live_trace_efficiency.png}
+  \caption{Live 28-tick observation trace demonstrating perceptual dHash gating (A), $90.3\%$ cumulative StreamingLLM token savings (B), and flat memory followed by instant $142 \rightarrow 4.1$\,MB RSS reclaim on \texttt{set\_budget("minimal")} (C).}
+  \label{fig:env-trace}
+\end{figure}
+
+\section{Artifact Reproducibility Guide}
+\label{app:repro}
+
+Every experiment and figure in this report is reproducible from the repository root (see \texttt{experiments/README.md}):
+
+\begin{lstlisting}[language=bash]
+# 1. Core unit & live observer tests (16 tests, no LLM loaded)
+uv run pytest -v
+
+# 2. Environment sensing & local OCR benchmarks (Appendices B-C, no LLM loaded)
+swift build -c release --package-path core/env/native/MacObserver
+uv run python experiments/env/benchmark.py
+uv run python experiments/env/plot.py
+
+# 3. Pre-model bottleneck probes & pressure axes (Appendix A, no LLM loaded)
+uv run python experiments/bottlenecks/run.py
+uv run python experiments/pressure/run.py
+uv run python experiments/pressure/mlx_knobs.py
+
+# 4. Main StreamingLLM contention & adaptive controller study (Section 4, cached 4B)
+uv run python experiments/study/run_study.py --exp 1   # through --exp 6
+python experiments/study/make_plots.py                 # requires matplotlib/pandas
+
+# 5. Sync all regenerated PNG figures into wiki/report/figures/ for Overleaf
+bash wiki/report/sync_figures.sh
+\end{lstlisting}

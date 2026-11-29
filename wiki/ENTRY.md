@@ -11,6 +11,7 @@ wiki/
   concepts/     background on techniques and tools we depend on
   sources/      one page per external source we have ingested
   experiments/  one page per benchmark or profiling run (created with the first run)
+  report/       Overleaf-style LaTeX research report (`main.tex`, `sections/`, `figures/`, `references.bib`)
 ```
 
 The wiki is organized around the design areas of the system, because that is how the exploration proceeds. Each design page collects what we know, the candidate approaches, and the open questions for one area.
@@ -28,6 +29,7 @@ The wiki is organized around the design areas of the system, because that is how
 
 - [Architecture](design/architecture.md): how the design areas fit together.
 - [Adaptive compute](design/adaptive-compute.md): the controller that decides how much compute and memory the agent may use.
+- [Pressure response](design/pressure-response.md): what a controller can still do after a 9B or 14B StreamingLLM is already loaded and other programs open.
 - [Resource monitoring](design/resource-monitoring.md): reading the Mac's processes and load to find spare compute.
 - [Inference runtime](design/inference-runtime.md): running quantized local models, and which models.
 - [Agent harness](design/agent-harness.md): the always-on loop around the model, and its tools.
@@ -40,6 +42,7 @@ The wiki is organized around the design areas of the system, because that is how
 ### Concepts
 
 - [StreamingLLM](concepts/streaming-llm.md): attention sinks and the fixed-size KV cache that lets a model run indefinitely.
+- [macOS telemetry and hardware sensor internals](concepts/macos-telemetry.md): where every hardware, VM, thermal, power, and desktop signal comes from in Apple Silicon / XNU / IOKit, how raw readings are decoded, and privilege/sandbox/TCC constraints.
 
 ### Sources
 
@@ -50,6 +53,21 @@ The wiki is organized around the design areas of the system, because that is how
 ### Experiments
 
 - [Mac profiler sample](experiments/mac-profiler-sample.md): one quiet reading of the signals in `profiling/`, on this M4 Pro.
+- [StreamingLLM harness on Qwen3.5-4B](experiments/streaming-harness-qwen35-4b.md): first runs of the harness, the two loaders, and the chat TUI, with memory, speed, and position checks.
+- [Memory headroom sample](experiments/memory-headroom-sample.md): how much of the 24 GB was spoken for with Safari, Cursor, and other apps open and no model loaded.
+- [Swap signals in the recorded runs](experiments/swap-signals-in-recorded-runs.md): what the study's samples and live readings say about swap fullness, swap-out, swap-in, and decompression as policy inputs.
+- [Cold-resume probe](experiments/cold-resume-probe.md): one run with the 4B loaded and an idle 512 MB helper: what came back from the compressor and how fast, what went to swap, and the policy replayed on the trace.
+- [Bottleneck probes](experiments/bottleneck-probes.md): short CPU and memory-copy loads with a guard that stops them, and which signals moved.
+- [Pressure axes](experiments/pressure-axes.md): sensors and immediate responses with no model loaded, against the case of a resident 9B or 14B.
+- [Environment sensing benchmarks](experiments/env-sensing-benchmarks.md): latency, Apple Vision OCR speed-vs-recall Pareto curve, dHash/token savings, RSS reclaim, and FTS5 retrieval on this M4 Pro.
+- [Comprehensive adaptive LLM study on M4 Pro](experiments/m4-pro-adaptive-llm-study.md): real loaded Qwen3.5-4B StreamingLLM study with zero-root hardware telemetry (die temp, fan RPM, Watts, GPU P-states), multi-axis foreground contention, live mitigations, thermal boundary, and closed-loop controller vs. static baseline (6 plots in `experiments/study/figures/`).
+- [Custom Metal kernel profiling & prototyping (Phases 1 & 2)](experiments/metal-kernels-phase1-2.md): low-RAM single-layer hotspot profile plus three verified custom Metal kernels (`ring_sdpa` BF16/Q8/Q4, `fused_gdn` 1.71×, `fused_mlp` 1.19×) for Qwen3.5-4B-MLX-4bit on M4 Pro.
+- [Standalone Zero-Allocation Native Swift+Metal Runner & 3-Way A/B (Phase 3)](experiments/metal-kernels-phase3.md): full 32-layer `MacMetalLLM` runner (`core/runtime/native_metal/`) achieving 32/32 exact token parity, `12.7×` lower dirty footprint (`251.7 MiB` via clean `mmap` + Q8 ring KV + FP16 GDN), `0.000 ms` eviction (vs `13.97 ms` MLX stall), `11.2×` faster cold load (`104.8 ms`), and `76.8` / `68.1 tok/s` decode (`<1.9 ms` yield-4 preemption).
+- [Autonomous simulated-person & feature-value benchmarks](experiments/feature-value-benchmarks.md): `FakeNotion` simulated user + ablations quantifying 2-stage dedup, FTS5 RAG, StreamingLLM + MLX cache cap, and `AdaptivePolicy` (`S0–S4`) vs. Solo and Static (2 plots in `experiments/benchmarks/figures/`).
+
+### Report
+
+- [MacJarvis LaTeX Report](report/README.md): self-contained Overleaf-compatible LaTeX draft (`report/main.tex`, `report/sections/`, `report/references.bib`, and synced `report/figures/`) with empty Introduction, Related Work, Designing MacJarvis, Experiments, Discussion, Limitations/Future Work/Conclusion, and Appendices A–D (telemetry/early probes, environment architecture, local Vision OCR benchmarks, reproducibility guide).
 
 ## How to use this wiki
 

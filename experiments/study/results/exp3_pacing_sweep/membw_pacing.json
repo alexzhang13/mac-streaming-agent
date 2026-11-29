@@ -1,0 +1,42 @@
+{
+  "membw_dc_100": {
+    "duty_cycle": 1.0,
+    "n": 172,
+    "batch_ms_mean": 50.211,
+    "batch_ms_p95": 53.683,
+    "batch_ms_p99": 55.442,
+    "dram_memctrl_w": 14.73,
+    "system_power_w": 63.04,
+    "agent_tok_s": 65.5
+  },
+  "membw_dc_50": {
+    "duty_cycle": 0.5,
+    "n": 205,
+    "batch_ms_mean": 42.248,
+    "batch_ms_p95": 47.028,
+    "batch_ms_p99": 48.382,
+    "dram_memctrl_w": 9.55,
+    "system_power_w": 40.8,
+    "agent_tok_s": 26.7
+  },
+  "membw_dc_25": {
+    "duty_cycle": 0.25,
+    "n": 208,
+    "batch_ms_mean": 41.618,
+    "batch_ms_p95": 46.958,
+    "batch_ms_p99": 48.055,
+    "dram_memctrl_w": 7.28,
+    "system_power_w": 27.11,
+    "agent_tok_s": 11.4
+  },
+  "membw_dc_0": {
+    "duty_cycle": 0.0,
+    "n": 217,
+    "batch_ms_mean": 39.869,
+    "batch_ms_p95": 40.998,
+    "batch_ms_p99": 41.468,
+    "dram_memctrl_w": 5.64,
+    "system_power_w": 20.02,
+    "agent_tok_s": 0.1
+  }
+}

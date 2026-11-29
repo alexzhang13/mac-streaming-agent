@@ -1,0 +1,113 @@
+{
+  "arm": "adaptive",
+  "duration_s": 36.0,
+  "fakenotion_ui_ms": {
+    "n": 365,
+    "mean": 17.201,
+    "p50": 16.657,
+    "p95": 17.553,
+    "p99": 17.674
+  },
+  "fg_membw_ms": {
+    "n": 276,
+    "mean": 43.122,
+    "p50": 42.328,
+    "p95": 48.732,
+    "p99": 52.013
+  },
+  "fg_gpu_ms": {
+    "n": 631,
+    "mean": 12.04,
+    "p50": 11.95,
+    "p95": 13.007,
+    "p99": 13.544
+  },
+  "total_energy_j": 1558.7,
+  "mean_system_power_w": 43.73,
+  "mean_cpu_power_w": 4.87,
+  "mean_gpu_power_w": 12.83,
+  "mean_membw_power_w": 7.15,
+  "peak_die_temp_c": 63.8,
+  "mean_die_temp_c": 59.1,
+  "peak_compress_mbps": 582.0,
+  "peak_footprint_mb": 2987.1,
+  "agent_tokens_generated": 206,
+  "obs_emitted": 6,
+  "obs_skipped": 1,
+  "facts_in_rag_db": 3,
+  "actions": [
+    {
+      "t": 0.0,
+      "strategy": "S3 TRIM_MEMORY",
+      "reason": "compress=582MB/s, fan=12%",
+      "latency_ms": 19.33
+    },
+    {
+      "t": 3.18,
+      "strategy": "S1 ECO_CRUISE",
+      "reason": "ramp_up(quiet)",
+      "latency_ms": 0.23
+    },
+    {
+      "t": 6.01,
+      "strategy": "S0 FULL_BURST",
+      "reason": "ramp_up(quiet)",
+      "latency_ms": 21.86
+    },
+    {
+      "t": 6.73,
+      "strategy": "S1 ECO_CRUISE",
+      "reason": "battery_eco",
+      "latency_ms": 10.72
+    },
+    {
+      "t": 9.92,
+      "strategy": "S0 FULL_BURST",
+      "reason": "ramp_up(quiet)",
+      "latency_ms": 2.86
+    },
+    {
+      "t": 10.62,
+      "strategy": "S2 PAUSE_WARM",
+      "reason": "membw=14.6W+pcpu=38%",
+      "latency_ms": 8.31
+    },
+    {
+      "t": 14.16,
+      "strategy": "S1 ECO_CRUISE",
+      "reason": "ramp_up(quiet)",
+      "latency_ms": 0.11
+    },
+    {
+      "t": 16.28,
+      "strategy": "S2 PAUSE_WARM",
+      "reason": "pcpu=73%",
+      "latency_ms": 5.9
+    },
+    {
+      "t": 19.82,
+      "strategy": "S1 ECO_CRUISE",
+      "reason": "ramp_up(quiet)",
+      "latency_ms": 0.09
+    },
+    {
+      "t": 22.29,
+      "strategy": "S0 FULL_BURST",
+      "reason": "ramp_up(quiet)",
+      "latency_ms": 0.35
+    },
+    {
+      "t": 23.0,
+      "strategy": "S2 PAUSE_WARM",
+      "reason": "gpu=100% tok=7.05x",
+      "latency_ms": 102.85
+    },
+    {
+      "t": 33.97,
+      "strategy": "S1 ECO_CRUISE",
+      "reason": "ramp_up(quiet)",
+      "latency_ms": 0.39
+    }
+  ],
+  "trip": null
+}

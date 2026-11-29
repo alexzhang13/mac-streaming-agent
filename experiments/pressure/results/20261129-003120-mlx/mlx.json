@@ -1,0 +1,179 @@
+{
+  "stopped": "",
+  "baseline_footprint": 11485616,
+  "rows": [
+    {
+      "phase": "baseline",
+      "t": 8504082.2922045,
+      "footprint": 11485616,
+      "pressure": 1,
+      "compress_bps": null,
+      "used": 20343652352,
+      "swap_used": 7785742336,
+      "active": null,
+      "cache": null
+    },
+    {
+      "phase": "imported",
+      "t": 8504083.163769666,
+      "footprint": 70337208,
+      "pressure": 1,
+      "compress_bps": 0.0,
+      "used": 20419166208,
+      "swap_used": 7785742336,
+      "active": 8,
+      "cache": 0
+    },
+    {
+      "phase": "held-16mb",
+      "t": 8504083.349114874,
+      "footprint": 173572840,
+      "pressure": 1,
+      "compress_bps": 0.0,
+      "used": 20542341120,
+      "swap_used": 7785742336,
+      "active": 16777224,
+      "cache": 1
+    },
+    {
+      "phase": "dropped",
+      "t": 8504083.362384584,
+      "footprint": 173572840,
+      "pressure": 1,
+      "compress_bps": null,
+      "used": 20546338816,
+      "swap_used": 7785742336,
+      "active": 8,
+      "cache": 16777217
+    },
+    {
+      "phase": "cleared",
+      "t": 8504083.362662083,
+      "footprint": 173589224,
+      "pressure": 1,
+      "compress_bps": null,
+      "used": 20546355200,
+      "swap_used": 7785742336,
+      "active": 8,
+      "cache": 0
+    },
+    {
+      "phase": "cleared-later",
+      "t": 8504083.572733333,
+      "footprint": 156812008,
+      "pressure": 1,
+      "compress_bps": 0.0,
+      "used": 20505460736,
+      "swap_used": 7785742336,
+      "active": 8,
+      "cache": 0
+    },
+    {
+      "phase": "limit0-held",
+      "t": 8504083.575086666,
+      "footprint": 173638376,
+      "pressure": 1,
+      "compress_bps": null,
+      "used": 20522287104,
+      "swap_used": 7785742336,
+      "active": 16777224,
+      "cache": 0
+    },
+    {
+      "phase": "limit0-cleared",
+      "t": 8504083.595116291,
+      "footprint": 173638376,
+      "pressure": 1,
+      "compress_bps": null,
+      "used": 20522287104,
+      "swap_used": 7785742336,
+      "active": 8,
+      "cache": 0
+    },
+    {
+      "phase": "over-limit-held",
+      "t": 8504083.596732415,
+      "footprint": 173638376,
+      "pressure": 1,
+      "compress_bps": null,
+      "used": 20522287104,
+      "swap_used": 7785742336,
+      "active": 16777224,
+      "cache": 0
+    },
+    {
+      "phase": "after-over-limit",
+      "t": 8504083.60635525,
+      "footprint": 173638376,
+      "pressure": 1,
+      "compress_bps": null,
+      "used": 20522270720,
+      "swap_used": 7785742336,
+      "active": 8,
+      "cache": 0
+    },
+    {
+      "phase": "kv-full",
+      "t": 8504083.615706958,
+      "footprint": 173687528,
+      "pressure": 1,
+      "compress_bps": null,
+      "used": 20522270720,
+      "swap_used": 7785742336,
+      "active": 16777224,
+      "cache": 0
+    },
+    {
+      "phase": "kv-evicted",
+      "t": 8504083.664132,
+      "footprint": 232669928,
+      "pressure": 1,
+      "compress_bps": null,
+      "used": 20522270720,
+      "swap_used": 7785742336,
+      "active": 34078728,
+      "cache": 0
+    },
+    {
+      "phase": "unloaded",
+      "t": 8504083.67352554,
+      "footprint": 232669928,
+      "pressure": 1,
+      "compress_bps": null,
+      "used": 20522270720,
+      "swap_used": 7785742336,
+      "active": 8,
+      "cache": 0
+    },
+    {
+      "phase": "final",
+      "t": 8504083.673698083,
+      "footprint": 232669928,
+      "pressure": 1,
+      "compress_bps": null,
+      "used": 20522270720,
+      "swap_used": 7785742336,
+      "active": 8,
+      "cache": 0
+    }
+  ],
+  "notes": {
+    "old_memory_limit": 24481313587,
+    "wired_limit": 0,
+    "new_memory_limit": 134217728,
+    "drop_s": 0.013063792139291763,
+    "clear_cache_s": 0.00011979229748249054,
+    "evict_s": [
+      0.03676437400281429,
+      0.002890082076191902,
+      0.0037403758615255356,
+      0.0022441651672124863,
+      0.0025421660393476486
+    ],
+    "kv_nbytes": 16777216,
+    "unload_s": 0.009191041812300682,
+    "over_limit": "16 MB allocation succeeded while the limit was 8 MB",
+    "stopped": "",
+    "thermal_before": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+  }
+}

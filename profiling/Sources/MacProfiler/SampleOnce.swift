@@ -21,10 +21,18 @@ enum SampleOnce {
         let bars = reading.cores.map { String(format: "%d:%.0f", $0.id, $0.utilization * 100) }
         print("cpu_cores: \(bars.joined(separator: " "))")
         print("pressure_sysctl: \(reading.pressureLevel.map(String.init) ?? "nil") \(reading.pressureName)")
+        print("load: \(reading.load1.map { String(format: "%.2f", $0) } ?? "nil") \(reading.load5.map { String(format: "%.2f", $0) } ?? "nil") \(reading.load15.map { String(format: "%.2f", $0) } ?? "nil")")
+        print("memory_used: \(Format.bytes(reading.usedBytes)) of \(Format.bytes(machine.memoryBytes))")
+        print("app: \(Format.bytes(reading.appBytes))")
+        print("cached: \(Format.bytes(reading.cachedBytes))")
         print("free: \(Format.bytes(reading.freeBytes))")
         print("inactive: \(Format.bytes(reading.inactiveBytes))")
         print("wired: \(Format.bytes(reading.wiredBytes))")
         print("compressor: \(Format.bytes(reading.compressorBytes))")
+        let busy = reading.busy.map { "\($0.name) \(Format.percent($0.fractionOfOneCore)) \(Format.bytes($0.footprintBytes))" }
+        print("busy: \(busy.joined(separator: " | "))")
+        let largest = reading.largest.map { "\($0.name) \(Format.bytes($0.footprintBytes))" }
+        print("largest: \(largest.joined(separator: " | "))")
         print("swap_file: \(Format.bytes(reading.swapFileUsed)) of \(Format.bytes(reading.swapFileTotal))")
         print("compress_rate: \(rate(reading.compressionBytesPerSecond))")
         print("decompress_rate: \(rate(reading.decompressionBytesPerSecond))")
@@ -36,6 +44,12 @@ enum SampleOnce {
         print("thermal: \(Format.thermal(reading.thermal))")
         print("low_power: \(reading.lowPower)")
         print("power_source: \(reading.powerSource)")
+        print("battery_percent: \(reading.batteryPercent.map { String(format: "%.1f", $0) } ?? "nil")")
+        print("battery_state: \(reading.batteryState)")
+        print("battery_minutes_remaining: \(reading.batteryMinutesRemaining.map(String.init) ?? "nil")")
+        print("self: \(describeProcess(getpid()))")
+        let apps = reading.apps.map { "\($0.name) \(Format.bytes($0.footprintBytes)) \(Format.percent($0.fractionOfOneCore))" }
+        print("apps: \(apps.joined(separator: " | "))")
         print("frontmost: \(reading.frontmostName) (\(reading.frontmostBundleID))")
         print("idle_s: \(String(format: "%.2f", reading.idleSeconds))")
         if let error = reading.error {

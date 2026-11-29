@@ -1,0 +1,40 @@
+{
+  "arm": "solo",
+  "duration_s": 36.0,
+  "fakenotion_ui_ms": {
+    "n": 364,
+    "mean": 16.691,
+    "p50": 16.669,
+    "p95": 16.778,
+    "p99": 17.152
+  },
+  "fg_membw_ms": {
+    "n": 288,
+    "mean": 41.527,
+    "p50": 41.582,
+    "p95": 42.584,
+    "p99": 43.562
+  },
+  "fg_gpu_ms": {
+    "n": 645,
+    "mean": 11.875,
+    "p50": 11.722,
+    "p95": 12.709,
+    "p99": 12.975
+  },
+  "total_energy_j": 1298.5,
+  "mean_system_power_w": 36.19,
+  "mean_cpu_power_w": 5.07,
+  "mean_gpu_power_w": 9.43,
+  "mean_membw_power_w": 6.25,
+  "peak_die_temp_c": 57.9,
+  "mean_die_temp_c": 51.78,
+  "peak_compress_mbps": 0.0,
+  "peak_footprint_mb": 74.5,
+  "agent_tokens_generated": 0,
+  "obs_emitted": 0,
+  "obs_skipped": 0,
+  "facts_in_rag_db": 0,
+  "actions": [],
+  "trip": null
+}

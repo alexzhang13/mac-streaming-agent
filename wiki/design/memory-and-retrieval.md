@@ -1,40 +1,45 @@
 ---
 title: Memory and retrieval
 type: design
-status: stub
-updated: 2026-11-26
+status: draft
+updated: 2026-11-29
 ---
 
 # Memory and retrieval
 
-This area is responsible for everything the agent knows that is not in its current context window: the notes it writes, the running summary, and how it finds them again.
+This area is responsible for everything the agent knows outside its fixed StreamingLLM context window: the formatted true history \(\mathcal{H}\), coalesced chronological work sessions, durable notes, and how the RLM/RAG layer retrieves them.
 
 ## What we know
 
-- The agent should be able to surface things it remembers. (user, 2026-11-26)
-- The [proposal](../sources/tinyml-project-proposal.md) adds tools and RAG to StreamingLLM to prevent stale context and to incorporate memory.
-- The agent gets tools to retrieve and store durable information on the system.
-- The demo maintains a running summary of the user's work.
-- MemGPT and Recursive Language Models are the cited mechanisms for managing long-running context. Neither has been read yet; both are on the [reading list](../sources/reading-list.md).
+- MacJarvis retrieves observations in the background via **RLM** (a sandboxed Python REPL with access to a sub-agent tool as a function) plus a **RAG index** over its true history \(\mathcal{H}\). (user, 2026-11-29)
+- The environment saves all captured observations (images via local OCR + app-specific text scrapers) into a formatted text database that RAG/retrievers index over. (user, 2026-11-29)
+- In its basic form, the agent collects a RAG-indexed chronological summary of the user's work and history. (user, 2026-11-29; [proposal](../sources/tinyml-project-proposal.md))
+- MemGPT and Recursive Language Models are the cited mechanisms in the [proposal](../sources/tinyml-project-proposal.md); both are on the [reading list](../sources/reading-list.md).
+
+### What is built
+
+`core/env/store.py` implements the local true-history database (`ObservationStore`, default `~/.macjarvis/history.db`, SQLite WAL mode):
+
+- **`observations` + `observations_fts`:** Stores structured metadata, full text, delta text, dHash, timings, and estimated tokens, kept in sync with an `FTS5` (`porter unicode61`) BM25 index via SQLite triggers. Measured BM25 query latency is **0.07–0.55 ms**. ([Environment sensing benchmarks](../experiments/env-sensing-benchmarks.md))
+- **`sessions`:** Coalesces contiguous ticks on the same `context_key` (gaps \(\le 45\text{ s}\)) into work intervals with dwell duration, so deduplicated ticks still produce accurate chronological timelines without bloating the observations table.
+- **`observation_embeddings`:** Pre-provisioned table `(obs_id, model_name, dim, vector_blob, created_at)` ready for local dense vector embeddings alongside BM25.
+- **`MacEnvironment.rlm_tools()`:** Exposes read-only Python helpers (`search_history`, `get_recent`, `get_timeline`, `get_observation`, `get_app_summary`, `db_stats`) ready to inject into the RLM sandboxed Python REPL.
 
 ## Unverified
 
-Why this area exists, from agent background knowledge of StreamingLLM. Check it when the paper is ingested.
-
-StreamingLLM bounds memory by discarding old tokens. The model only attends to a few initial tokens and a window of recent ones, so anything older is lost unless the agent wrote it down. Memory is what turns a model that runs forever into an agent that remembers. See [StreamingLLM](../concepts/streaming-llm.md).
+- Why memory is required on top of StreamingLLM: StreamingLLM bounds memory by evicting old KV cache entries outside the attention sink and recent window, so durable facts must be stored and retrieved externally. See [StreamingLLM](../concepts/streaming-llm.md).
 
 ## Open questions
 
-- What is the store? Candidates are plain markdown notes, a vector index, a structured log of events, or a combination.
-- Retrieval needs embeddings or search. An embedding model is a second local model competing for the same compute, so its cost counts against the agent's budget.
-- When does the agent write? Before tokens leave the window, on a schedule, or when it judges something worth keeping.
-- When does it retrieve? On every step, on a tool call by the model, or when new activity resembles something stored.
-- How does memory stay useful over weeks? It needs consolidation and some form of forgetting.
-- The store holds a detailed record of the user's activity. Where does it live on disk, is it encrypted, and can the user inspect and delete it?
-- Can expensive memory work, such as consolidation and indexing, be deferred to idle periods? See [Adaptive compute](adaptive-compute.md).
+- Which local embedding model (e.g., MLX `bge-small` or `nomic-embed`) fits the memory budget for hybrid dense + BM25 RAG, and should embedding runs be deferred to idle periods?
+- When does the agent write consolidated summaries (on session boundary, before KV eviction, or on an idle timer)?
+- How does memory stay useful over weeks (hierarchical daily/weekly summaries and forgetting)?
+- Should `~/.macjarvis/history.db` be encrypted at rest (beyond FileVault), and how does the user inspect and delete records from the menu bar UI?
 
 ## Related
 
-- [Agent harness](agent-harness.md)
 - [Activity sensing](activity-sensing.md)
+- [Environment sensing benchmarks](../experiments/env-sensing-benchmarks.md)
+- [Agent harness](agent-harness.md)
+- [Adaptive compute](adaptive-compute.md)
 - [User interaction](user-interaction.md)

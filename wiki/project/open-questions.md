@@ -26,4 +26,5 @@ When a question is answered, move the answer to [Decisions](decisions.md) or to 
 - **What does "more powerful" change?** Candidates are a larger model, a larger KV window, more frequent thinking, or more signals tracked. The user raised the last one as a possibility.
 - **What is the timeline?** The proposal has a three-week plan with no start date.
 - **Which model is meant in week 1?** The proposal spells it both "DailyRose-27B" and "DaisyRose-27B".
-- **What is the implementation language and process model?** The repo's `.gitignore` is the Python template and the proposal names MLX-LM, but nothing is decided. A background agent on macOS may also need native pieces for sensing and notifications.
+- **What is the process model?** The core is Python under uv with MLX (D9 in [Decisions](decisions.md)), and the profiler in `profiling/` is Swift. How the always-on agent is split into processes is not decided. A background agent on macOS may also need native pieces for sensing and notifications.
+- **Is llama.cpp still wanted?** The user named it as a possible starting point for basic inference. The first implementation uses mlx-lm only. See [Inference runtime](../design/inference-runtime.md).
