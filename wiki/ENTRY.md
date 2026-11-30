@@ -32,8 +32,8 @@ The wiki is organized around the design areas of the system, because that is how
 - [Pressure response](design/pressure-response.md): what a controller can still do after a 9B or 14B StreamingLLM is already loaded and other programs open.
 - [Resource monitoring](design/resource-monitoring.md): reading the Mac's processes and load to find spare compute.
 - [Inference runtime](design/inference-runtime.md): running quantized local models, and which models.
-- [Agent harness](design/agent-harness.md): the always-on loop around the model, and its tools.
-- [Memory and retrieval](design/memory-and-retrieval.md): durable notes and retrieval outside the context window.
+- [Agent harness](design/agent-harness.md): the always-on loop around the model, its tools, pacing, and the KV cache file.
+- [Memory and retrieval](design/memory-and-retrieval.md): the memory folder and its layout and cap, search over it, and the sandbox.
 - [Activity sensing](design/activity-sensing.md): how the agent learns what the user is doing.
 - [User interaction](design/user-interaction.md): notifications, questions, and the user's controls.
 - [Evaluation](design/evaluation.md): benchmarks, baselines, and how we measure interference.
@@ -56,6 +56,8 @@ The wiki is organized around the design areas of the system, because that is how
 - [StreamingLLM harness on Qwen3.5-4B](experiments/streaming-harness-qwen35-4b.md): first runs of the harness, the two loaders, and the chat TUI, with memory, speed, and position checks.
 - [Memory headroom sample](experiments/memory-headroom-sample.md): how much of the 24 GB was spoken for with Safari, Cursor, and other apps open and no model loaded.
 - [Swap signals in the recorded runs](experiments/swap-signals-in-recorded-runs.md): what the study's samples and live readings say about swap fullness, swap-out, swap-in, and decompression as policy inputs.
+- [Agent live runs with the 4B](experiments/agent-live-run.md): the first two runs of the agent loop with Qwen3.5-4B over the FakeNotion session: tool use, the memory folder, questions, restart from the KV file, and what the policy's trims and pauses did to it.
+- [Agent long run over a simulated day](experiments/agent-long-run.md): a 60K pilot of a generated working day streamed through the 4B's 16K window (101K tokens with its own turns): the routine the model fell into, what it sent at the planted moments, its answers, and the KV file at a full window.
 - [Cold-resume probe](experiments/cold-resume-probe.md): one run with the 4B loaded and an idle 512 MB helper: what came back from the compressor and how fast, what went to swap, and the policy replayed on the trace.
 - [Bottleneck probes](experiments/bottleneck-probes.md): short CPU and memory-copy loads with a guard that stops them, and which signals moved.
 - [Pressure axes](experiments/pressure-axes.md): sensors and immediate responses with no model loaded, against the case of a resident 9B or 14B.

@@ -121,6 +121,48 @@ Key empirical takeaways from the 4-way baseline comparison:
 - **Decode speed under identical `33 W` GPU contention:** `MacMetalLLM` (`16.2–16.5 tok/s` @ 8K, `18.0 tok/s` short) beat `llama.cpp 1.1.0` (`11.1–11.5 tok/s` @ 8K, `11.7 tok/s` short) by **`1.41–1.54×`**, while matching Ollama's MLX runner (`17.8–18.8 tok/s` short).
 - **Remaining gap (`pp512` prompt prefill):** Both `llama.cpp` (`486.2 tok/s`) and Ollama (`482.8 tok/s`) use batched `L > 1` GEMMs for prompt prefill, confirming that **Step A (batched `L > 1` prefill in `MacMetalLLM`)** is the single highest-value kernel addition next.
 
+### 6. Dedicated `B > 1` Concurrent Sub-Agent Router (`SubAgentRouter.swift` + `BatchShaders.swift`)
+
+Because MacJarvis only needs `B > 1` for **concurrent sub-agents** (where the controller explicitly bounds concurrency `B <= 8` and per-slot KV budgets, e.g., Main Agent Slot 0 @ 8192 + Ephemeral Sub-Agents Slots 1..7 @ 2048), `B > 1` is implemented as a **separate routed kernel path** sharing a single static heterogeneous slot pool (`SubAgentRouter.swift`) with **zero state copy** when sub-agents join or leave:
+
+1. **Route 1 (`B = 1`):** Dispatches directly to the fused single-agent scalar kernels (`Shaders.swift`) on that slot's buffer slice — zero overhead when idle/single-agent.
+2. **Route 2 (`B = 2..4`, Small Sub-Agent Pool):** Dispatches compile-time unrolled register-resident weight-sharing kernels (`qmv4_small_{bf16,f16}_b{2..4}`, `qmv4_swiglu_small_b{2..4}`, `qmv4_lm_head_small_b{2..4}` in `BatchShaders.swift`) reading each 4-bit weight word once and keeping `acc[0..B-1]` 100% in hardware registers (zero thread-local stack spills, zero SRAM barriers).
+3. **Route 3 (`B = 5..8`, High Concurrency):** Dispatches Apple M4 Pro hardware **`8×8` `simdgroup_matrix` MMA** kernels (`qmv4_mma_{bf16,f16}_batch`, `qmv4_swiglu_mma_batch`, `qmv4_lm_head_mma_batch`) with bank-conflict-free `sh_w[32][72]` SRAM padding and 64-bit `uint2` coalesced loads — using only 2–4 FP32 accumulator registers per thread for all 8 sub-agents combined so step time stays flat from `B = 5` (`22.45 ms`) to `B = 8` (`23.65 ms`).
+4. **Heterogeneous Per-Slot State (`SubAgentSlotMeta`):** Batched GDN prep/recurrence and FlashDecoding Ring-SDPA (`BF16` & `Q8`) index each sub-agent's independent GDN slot, KV offset, KV budget, active length, ring pointer, and RoPE position in a single dispatch.
+
+**Exact Parity Verification (32 real `Qwen3.5-4B` layers, 6 heterogeneous sub-agents exercising ALL 3 routes dynamically: `B=6 mma -> B=5 mma -> B=4..2 small -> B=1 single -> B=6 mma` with active mixed ring-wrapping `evictions=[0,10,0,8,5,0]`):**
+- `bf16/fp32`: **`120 / 120` exact greedy tokens matched** solo `B = 1` runs.
+- `q8/fp16`: **`120 / 120` exact greedy tokens matched** solo `B = 1` runs.
+
+![Phase 3 3-Regime SubAgentRouter Scaling](../../experiments/metal_kernels/results/phase3_subagents_scaling.png)
+
+**Measured Scaling (`Qwen3.5-4B-MLX-4bit` `mmap`, `q8` KV, `fp16` GDN, `experiments/metal_kernels/benchmark_subagents.py` -> `results/phase3_subagents_summary.json`):**
+
+| Scenario & Active Sub-Agents (`B`) | Route Selected | Step Time (ms) | Per-Agent (tok/s) | Aggregate (tok/s) | Speedup vs `B=1` | Dirty `ri_phys_footprint` | 50-Step Churn |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Quiet GPU, ctx=128, `B=1` | `B=1_single_agent` | `13.14` | `76.1` | `76.1` | `1.00×` | `119.7 MiB` | `0.00 MiB` |
+| Quiet GPU, ctx=128, `B=2` | `B=2_small_batch` | **`12.85`** | **`77.8`** | **`155.7`** | **`2.05×`** | `151.0 MiB` | `0.00 MiB` |
+| Quiet GPU, ctx=128, `B=3` | `B=3_small_batch` | `15.27` | `65.5` | `196.5` | `2.58×` | `182.0 MiB` | `+0.16 MiB` |
+| Quiet GPU, ctx=128, `B=4` | `B=4_small_batch` | `20.67` | `48.4` | `193.5` | `2.54×` | `212.9 MiB` | `0.00 MiB` |
+| Quiet GPU, ctx=128, `B=5` | `B=5_mma_tensor` | `22.45` | `44.6` | `222.8` | `2.93×` | `244.5 MiB` | `+0.02 MiB` |
+| Quiet GPU, ctx=128, `B=6` | `B=6_mma_tensor` | `23.12` | `43.3` | `259.6` | `3.41×` | `275.5 MiB` | `+0.02 MiB` |
+| Quiet GPU, ctx=128, `B=8` | `B=8_mma_tensor` | **`23.65`** | **`42.3`** | **`338.3`** | **`4.45×`** | **`337.5 MiB`** | `+0.08 MiB` |
+| **MacJarvis Pool: Main@8K (`B=1`)** | `B=1_single_agent` | `14.85` | `67.3` | `67.3` | `1.00×` | `434.5 MiB` (4-slot pool) | `0.00 MiB` |
+| **MacJarvis Pool: Main@8K + 1 Sub@2K (`B=2`)** | `B=2_small_batch` | **`14.67`** | **`68.2`** | **`136.3`** | **`2.02×`** | `434.7 MiB` (4-slot pool) | `0.00 MiB` |
+| **MacJarvis Pool: Main@8K + 3 Sub@2K (`B=4`)** | `B=4_small_batch` | `23.66` | `42.3` | `169.0` | `2.51×` | `434.9 MiB` (4-slot pool) | `0.00 MiB` |
+| **MacJarvis Pool: Main@8K + 7 Sub@2K (`B=8`)** | `B=8_mma_tensor` | **`27.53`** | **`36.3`** | **`290.6`** | **`4.32×`** | **`678.3 MiB`** (8-slot pool) | `0.00 MiB` |
+| **MacJarvis Pool `B=4` + `--yield-layers 4`** | `B=4_small_batch` (8 CBs) | `24.89` | `40.2` | `160.7` | (`2.93 ms` max slice) | `434.9 MiB` | `0.00 MiB` |
+| *Baseline (contended `33 W`): `llama.cpp 1.1.0` (`mmap`, `q8_0`, 8K)* | *1 agent* | *`86.85`* | *`11.5`* | *`11.5`* | *`1.00×` (LC)* | *`628.8 MiB`* | *—* |
+| *Baseline (contended `33 W`): `Ollama 0.40` (FA+`q8_0`, short)* | *1 agent* | *`53.30`* | *`18.8`* | *`18.8`* | *`1.63×` (LC)* | *`4,253.5 MiB`* | *—* |
+| **Contended (`~33 W` GPU): `MacMetalLLM` Main@8K (`B=1`)** | `B=1_single_agent` | `71.46` | `14.0` | `14.0` | `1.22×` (LC) | `434.9 MiB` | `0.00 MiB` |
+| **Contended (`~33 W` GPU): `MacMetalLLM` Main@8K + 3 Sub@2K (`B=4`)** | `B=4_small_batch` | `115.29` | `8.7` | `34.7` | `3.02×` (LC) | `434.9 MiB` | `0.00 MiB` |
+| **Contended (`~33 W` GPU): `MacMetalLLM` Main@8K + 7 Sub@2K (`B=8`)** | `B=8_mma_tensor` | `103.73` | `9.6` | **`77.1`** | **`5.51×` vs `B=1` (`6.70×` vs LC, `4.10×` vs Ollama)** | **`678.0 MiB`** | `-0.03 MiB` |
+
+Key architectural takeaways:
+- **A 2nd concurrent sub-agent is literally free (`2.02–2.05×`):** Running Main@8K + 1 Sub-Agent@2K takes `14.67 ms` vs `14.85 ms` solo (`136.3 tok/s` aggregate, `68.2 tok/s` each).
+- **8 concurrent agents fit in `678 MiB` dirty RAM at `290.6 tok/s` (`4.32×` quiet, `5.51×` under heavy GPU contention):** Less than `1/6` of Ollama's single-agent dirty footprint (`4,250 MiB`), and `~1/5` of Stock MLX's single-agent footprint (`3,207 MiB`).
+- **Why 3-regime routing beat a single kernel:** An `8×8` MMA tile wastes 62–75% of its columns at `B=2..3` (`21.8 ms` vs `12.85–15.27 ms` scalar), whereas scalar QMV hits a register-pressure spill cliff at `B=8` (`53.8 ms` vs `23.65 ms` MMA). Routing `B=1` → fused scalar, `B=2..4` → register weight-share, and `B=5..8` → hardware `simdgroup_matrix` captures the Pareto frontier at every concurrency level.
+
 ## Related
 
 - [Custom Metal kernel profiling & prototyping (Phases 1 & 2)](metal-kernels-phase1-2.md)

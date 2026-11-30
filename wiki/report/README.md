@@ -10,7 +10,7 @@ This directory is a self-contained Overleaf-compatible LaTeX project drafting th
   - `01_intro.tex` — Introduction (intentionally left empty for drafting).
   - `02_related_work.tex` — Related Work.
   - `03_design.tex` — Designing MacJarvis (architecture + key profiling findings that shape the agent design).
-  - `04_experiments.tex` — Main Experimental Evaluation (Experiments 1–6 on `Qwen3.5-4B-MLX-4bit`).
+  - `04_experiments.tex` — Main Experimental Evaluation (Experiments 1–6 adaptive study + Experiments 7–8 zero-alloc native Metal runtime & 3-regime sub-agent router benchmarked against Stock MLX, `llama.cpp 1.1.0`, and Ollama 0.40).
   - `05_discussion.tex` — Discussion.
   - `06_conclusion.tex` — Limitations, Future Work, and Conclusion.
   - `07_appendix.tex` — Appendices A–D (zero-root telemetry & early profiling probes, environment & screen observation architecture, local Apple Vision OCR & sensing benchmarks, reproducibility guide).

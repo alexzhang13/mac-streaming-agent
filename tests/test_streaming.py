@@ -51,3 +51,245 @@ def test_does_not_evict_on_its_own():
     key = RAW[:, :, 300:301, :]
     with pytest.raises(ValueError):
         cache.update_and_fetch(key, key)
+
+
+# The tests below run the whole harness on a tiny random model (see conftest.py).
+
+TOOLS = [{"type": "function", "function": {"name": "notify", "description": "Tell the user.", "parameters": {}}}]
+
+
+def greedy(logprobs):
+    return mx.argmax(logprobs, axis=-1)
+
+
+def stream(tiny_llm, prompt="You are a test.", budget=1024):
+    from core.harness.streaming import StreamingLLM
+
+    return StreamingLLM(*tiny_llm, prompt, budget=budget, sampler=greedy, tools=TOOLS)
+
+
+def test_turns_can_be_fed_without_a_reply_and_tools_sit_in_the_sink(tiny_llm):
+    llm = stream(tiny_llm)
+    _, tokenizer = tiny_llm
+    assert "<function=example_function_name>" in tokenizer.decode(llm.sink)  # the template's tool format
+    llm.feed("[OBS 1] Notes")
+    llm.feed("<tool_response>\nok\n</tool_response>")  # the template refuses to render this turn on its own
+    assert tokenizer.decode(llm.tokens[len(llm.sink) :]) == (
+        "<|im_start|>user\n[OBS 1] Notes<|im_end|>\n<|im_start|>user\n<tool_response>\nok\n</tool_response><|im_end|>\n"
+    )
+    "".join(llm.respond(max_tokens=4))
+    llm.feed("next")
+    history = tokenizer.decode(llm.tokens)
+    assert history.count("<|im_start|>assistant\n") == 1 and history.endswith("<|im_end|>\n<|im_start|>user\nnext<|im_end|>\n")
+
+
+def test_a_saved_stream_continues_exactly_where_it_stopped(tiny_llm, tmp_path):
+    first, path = stream(tiny_llm), tmp_path / "kv.safetensors"
+    for i in range(30):
+        first.feed(f"[OBS {i}] the user is writing about topic number {i}. " * 3)
+    "".join(first.respond(max_tokens=8))
+    assert len(first.tokens) > first.budget >= first.context  # the window has already slid
+    first.save(path, tag="tiny")
+
+    second = stream(tiny_llm)
+    assert second.restore(path, tag="tiny") == "restored"
+    assert second.context == first.context and second.pending == first.pending
+    assert second.tokens == first.tokens[: len(first.sink)] + first.tokens[-(first.context - len(first.sink)) :]
+    assert "".join(second.reply("and then?", max_tokens=12)) == "".join(first.reply("and then?", max_tokens=12))
+
+
+def test_a_saved_stream_is_replayed_under_a_new_prompt_and_dropped_for_another_model(tiny_llm, tmp_path):
+    first, path = stream(tiny_llm), tmp_path / "kv.safetensors"
+    for i in range(6):
+        first.feed(f"[OBS {i}] the user is reading page {i}.")
+    first.save(path, tag="tiny")
+    window = first.tokens[len(first.sink) :]
+
+    changed = stream(tiny_llm, prompt="You are a different test.")
+    assert changed.restore(path, tag="tiny") == "replayed"
+    assert changed.tokens == changed.sink + window
+
+    other = stream(tiny_llm)
+    assert other.restore(path, tag="another model") == "fresh" and other.context == 0
+    assert other.restore(tmp_path / "missing.safetensors", tag="tiny") == "fresh"
+
+
+def test_pace_runs_after_every_step_and_can_stop_a_reply(tiny_llm):
+    llm, steps = stream(tiny_llm), []
+
+    def pace(tokens):
+        steps.append(tokens)
+        if len(steps) == 6:
+            raise InterruptedError
+
+    llm.feed("hello")
+    llm.pace = pace
+    with pytest.raises(InterruptedError):
+        "".join(llm.respond(max_tokens=50))
+    assert steps[0] > 1 and steps[1:] == [1] * 5  # the reply's opening tokens in one step, then one at a time
+    llm.pace = None
+    llm.feed("still usable")  # the cut reply was closed, so the stream is still well formed
+    assert tiny_llm[1].decode(llm.tokens).endswith("<|im_end|>\n<|im_start|>user\nstill usable<|im_end|>\n")
+
+
+def test_a_turn_can_be_taken_back_as_if_the_model_had_never_read_it(tiny_llm):
+    took, never = stream(tiny_llm), stream(tiny_llm)
+    for llm in (took, never):
+        llm.feed("[OBS 1] the user is writing the results section.")
+    mark, context = took.mark(), took.context
+    "".join(took.reply("[TICK] anything to do?", max_tokens=20))
+    took.feed("<tool_response>\nok\n</tool_response>")
+    "".join(took.respond(max_tokens=20))
+    assert took.context > context
+    took.rollback(mark)
+    assert took.tokens == never.tokens and took.context == context and took.pending == never.pending
+    assert took.fed > never.fed  # what was read is still counted
+    # Attention and recurrent layers are both back where they were: the same reply, token for token.
+    assert "".join(took.reply("and then?", max_tokens=12)) == "".join(never.reply("and then?", max_tokens=12))
+
+    # A turn long enough to push old tokens out: they stay out, and what is left is the newest of what was there.
+    for i in range(8):
+        took.feed(f"[OBS {i}] the user is reading page {i} of the manual. " * 3)
+    mark, context, before = took.mark(), took.context, list(took.tokens)
+    took.feed("[TICK] " + "a long turn " * 150)
+    took.rollback(mark)
+    assert took.tokens == before and len(took.sink) < took.context < context
+    start, end = took.window[1]
+    assert end == len(took.tokens) and end - start == took.context - len(took.sink)
+    took.feed("still usable")
+    assert tiny_llm[1].decode(took.tokens).endswith("<|im_end|>\n<|im_start|>user\nstill usable<|im_end|>\n")
+
+
+def test_ring_sink_cache_is_preallocated_and_zero_copy_on_eviction(tiny_llm):
+    from core.harness.streaming import RingSinkCache, StreamingLLM
+
+    llm = StreamingLLM(*tiny_llm, "Compact system prompt.", budget=1024, sampler=greedy, tools=TOOLS, use_ring=True)
+    # Pre-allocated upfront: exact capacity == budget (includes sink + window)
+    assert all(isinstance(c, RingSinkCache) for c in llm.windows)
+    assert all(c.keys.shape[2] == 1024 and c.values.shape[2] == 1024 for c in llm.windows)
+    initial_kv_bytes = sum(c.nbytes for c in llm.windows)
+    assert initial_kv_bytes > 0
+
+    for i in range(40):
+        llm.feed(f"[OBS {i}] editing chapter {i} of the paper. " * 3)
+    "".join(llm.respond(max_tokens=10))
+
+    assert len(llm.tokens) > llm.budget
+    assert llm.context == llm.budget
+    # Attention KV ring buffers never grew or reallocated; eviction moved 0 bytes
+    assert sum(c.nbytes for c in llm.windows) == initial_kv_bytes
+    assert llm.data_movement_stats()["cum_evict_copy_gb"] == 0.0
+    assert all(c.total_evict_bytes == 0 for c in llm.windows)
+
+
+def test_ring_stream_matches_legacy_sink_cache_before_wrap_and_stays_exact(tiny_llm):
+    from core.harness.streaming import StreamingLLM
+
+    ring = StreamingLLM(*tiny_llm, "You are a test.", budget=1024, sampler=greedy, tools=TOOLS, use_ring=True)
+    legacy = StreamingLLM(*tiny_llm, "You are a test.", budget=1024, sampler=greedy, tools=TOOLS, use_ring=False)
+
+    for i in range(4):
+        ring.feed(f"[OBS {i}] topic {i} details.")
+        legacy.feed(f"[OBS {i}] topic {i} details.")
+    assert "".join(ring.reply("summarize", max_tokens=16)) == "".join(legacy.reply("summarize", max_tokens=16))
+
+
+@pytest.mark.parametrize("kv_mode", ["bf16", "q8", "q4"])
+def test_specialized_8k_ring_flash_attention_parity(kv_mode):
+    from core.harness.streaming import RingSinkCache
+
+    budget, keep = 8192, 64
+    rope = nn.RoPE(dims=64, traditional=False, base=1e7)
+    cache = RingSinkCache(keep, budget, rope, n_kv_heads=4, head_dim=256, dtype=mx.bfloat16, kv_mode=kv_mode)
+    assert cache.uses_specialized_metal
+
+    mx.random.seed(42)
+    # Fill sink + wrap cleanly across the end of the 8192-slot ring buffer
+    k_sink = mx.random.normal((1, 4, keep, 256)).astype(mx.bfloat16)
+    v_sink = mx.random.normal((1, 4, keep, 256)).astype(mx.bfloat16)
+    cache.append_unrotated(k_sink, v_sink)
+
+    # Fast-forward ring pointer near end of buffer so next append wraps around physical slot 8191 -> 64
+    cache.ring_start = budget - 12
+    cache.write_pos = budget - 12
+    cache.offset = keep
+    k_win = mx.random.normal((1, 4, 32, 256)).astype(mx.bfloat16)
+    v_win = mx.random.normal((1, 4, 32, 256)).astype(mx.bfloat16)
+    cache.append_unrotated(k_win, v_win)
+
+    q_rot = rope(mx.random.normal((1, 16, 1, 256)).astype(mx.bfloat16), offset=cache.offset - 1)
+    out = cache.attend(q_rot, scale=256.0**-0.5)
+    mx.eval(out)
+
+    k_ref = rope(mx.concatenate([k_sink, k_win], axis=2), offset=0)
+    v_ref = mx.concatenate([v_sink, v_win], axis=2)
+    ref = mx.fast.scaled_dot_product_attention(q_rot, k_ref, v_ref, scale=256.0**-0.5)
+    mx.eval(ref)
+
+    cos = float(
+        mx.sum(ref.astype(mx.float32) * out.astype(mx.float32))
+        / (mx.linalg.norm(ref.astype(mx.float32)) * mx.linalg.norm(out.astype(mx.float32)))
+    )
+    assert cos > (0.9999 if kv_mode != "q4" else 0.98)
+
+
+@pytest.mark.parametrize("kv_mode", ["bf16", "q8", "q4"])
+def test_fused_ring_fa_v3_parity_and_in_place_write(kv_mode):
+    from core.harness.streaming import RingSinkCache
+
+    budget, keep = 8192, 64
+    rope = nn.RoPE(dims=64, traditional=False, base=1e7)
+    q_norm = nn.RMSNorm(256, eps=1e-6)
+    k_norm = nn.RMSNorm(256, eps=1e-6)
+    mx.random.seed(123)
+    q_norm.weight = mx.random.normal((256,)).astype(mx.bfloat16)
+    k_norm.weight = mx.random.normal((256,)).astype(mx.bfloat16)
+
+    cache = RingSinkCache(keep, budget, rope, n_kv_heads=4, head_dim=256, dtype=mx.bfloat16, kv_mode=kv_mode)
+    k_sink = mx.random.normal((1, 4, keep, 256)).astype(mx.bfloat16)
+    v_sink = mx.random.normal((1, 4, keep, 256)).astype(mx.bfloat16)
+    cache.append_unrotated(k_sink, v_sink)
+
+    # Position ring right before physical wrap so step 1 & step 2 straddle budget -> keep
+    cache.ring_start = budget - 10
+    cache.write_pos = budget - 10
+    cache.offset = keep
+    k_win = mx.random.normal((1, 4, 24, 256)).astype(mx.bfloat16)
+    v_win = mx.random.normal((1, 4, 24, 256)).astype(mx.bfloat16)
+    cache.append_unrotated(k_win, v_win)
+
+    k_hist = mx.concatenate([k_sink, k_win], axis=2)
+    v_hist = mx.concatenate([v_sink, v_win], axis=2)
+
+    # Run 3 consecutive fused v3 decode steps so step 2 & 3 read back what step 1 & 2 wrote in-place!
+    for _ in range(3):
+        q_proj_out = mx.random.normal((1, 1, 16 * 256 * 2)).astype(mx.bfloat16)
+        k_raw = mx.random.normal((1, 1, 4 * 256)).astype(mx.bfloat16)
+        v_raw = mx.random.normal((1, 1, 4 * 256)).astype(mx.bfloat16)
+
+        cache.evict_for_space(1)
+        out = cache.append_and_attend_fused(
+            q_proj_out, k_raw, v_raw, q_norm.weight, k_norm.weight, scale=256.0**-0.5, eps=1e-6
+        )
+        mx.eval(out)
+
+        # Exact reference Qwen3NextAttention forward pass
+        q_split, gate = mx.split(q_proj_out.reshape(1, 1, 16, -1), 2, axis=-1)
+        gate = gate.reshape(1, 1, -1)
+        q_ref = rope(q_norm(q_split).transpose(0, 2, 1, 3), offset=int(k_hist.shape[2]))
+        k_new_norm = k_norm(k_raw.reshape(1, 1, 4, 256)).transpose(0, 2, 1, 3)
+        v_new_t = v_raw.reshape(1, 1, 4, 256).transpose(0, 2, 1, 3)
+        k_hist = mx.concatenate([k_hist, k_new_norm], axis=2)
+        v_hist = mx.concatenate([v_hist, v_new_t], axis=2)
+        k_ref = rope(k_hist, offset=0)
+        ref = mx.fast.scaled_dot_product_attention(q_ref, k_ref, v_hist, scale=256.0**-0.5)
+        ref = ref.transpose(0, 2, 1, 3).reshape(1, 1, -1) * mx.sigmoid(gate)
+        mx.eval(ref)
+
+        cos = float(
+            mx.sum(ref.astype(mx.float32) * out.astype(mx.float32))
+            / (mx.linalg.norm(ref.astype(mx.float32)) * mx.linalg.norm(out.astype(mx.float32)))
+        )
+        assert cos > (0.9999 if kv_mode != "q4" else 0.985), f"kv_mode={kv_mode} cos={cos}"
+
+

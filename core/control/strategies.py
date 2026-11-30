@@ -34,6 +34,7 @@ class StrategySpec:
     duty_cycle: float           # 0.0 (paused) to 1.0 (full unthrottled decode)
     mlx_cache_limit_mb: int     # mx.set_cache_limit cap
     capture_profile: str        # maps directly to core.env.CaptureBudget.preset(...)
+    max_subagent_parallel: int = 1  # max batched depth-1 sub-agent slots via BatchGenerator
     clear_mlx_cache: bool = False
     shrink_kv_to: int | None = None
     unload_model: bool = False
@@ -47,6 +48,7 @@ STRATEGIES: dict[Strategy, StrategySpec] = {
         duty_cycle=1.0,
         mlx_cache_limit_mb=256,
         capture_profile="balanced",
+        max_subagent_parallel=4,
         description="Peak TPS in short bursts (race-to-idle) when the Mac is cool and idle.",
     ),
     Strategy.ECO_CRUISE: StrategySpec(
@@ -55,6 +57,7 @@ STRATEGIES: dict[Strategy, StrategySpec] = {
         duty_cycle=0.20,
         mlx_cache_limit_mb=128,
         capture_profile="low_power",
+        max_subagent_parallel=2,
         description="Paced below the GPU DVFS knee (~85-97% lower GPU watts, near-zero lag).",
     ),
     Strategy.PAUSE_WARM: StrategySpec(
@@ -63,6 +66,7 @@ STRATEGIES: dict[Strategy, StrategySpec] = {
         duty_cycle=0.0,
         mlx_cache_limit_mb=128,
         capture_profile="low_power",
+        max_subagent_parallel=0,
         description="Immediate token yield (~11 ms) for GPU/MemBW/CPU contention; weights stay hot.",
     ),
     Strategy.TRIM_MEMORY: StrategySpec(
@@ -71,6 +75,7 @@ STRATEGIES: dict[Strategy, StrategySpec] = {
         duty_cycle=0.0,
         mlx_cache_limit_mb=64,
         capture_profile="minimal",
+        max_subagent_parallel=0,
         clear_mlx_cache=True,
         shrink_kv_to=2048,
         description="Flush MLX dead buffer cache (~1.6 GB in 29 ms) and recycle Vision OCR daemon.",
@@ -81,6 +86,7 @@ STRATEGIES: dict[Strategy, StrategySpec] = {
         duty_cycle=0.0,
         mlx_cache_limit_mb=64,
         capture_profile="minimal",
+        max_subagent_parallel=0,
         clear_mlx_cache=True,
         unload_model=True,
         description="Unload model weights (~69 ms) under severe RAM/swap pressure; warm reload later.",

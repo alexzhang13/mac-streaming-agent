@@ -1,0 +1,235 @@
+"""Unified CLI for the 3-Benchmark Long-Horizon Streaming Suite.
+
+Benchmarks:
+  1. proagent : ProAgentBench real desktop proactive monitoring (200 causal checkpoints)
+  2. emem     : EMemBench Crafter 2D visual game monitoring & 7-axis episodic memory (200 Qs)
+  3. vending  : Local deterministic Vending-Bench long-horizon business coherence (5 seeds x 200 days)
+
+Usage:
+  # Prepare all compact datasets (ProAgentBench ~12 MB HF fetch + local Crafter + Vending manifest):
+  uv run python -m experiments.benchmarks.streaming_suite.run_suite fetch --bench all
+
+  # Zero-LLM plumbing & baseline verification (no model loaded, <5 s):
+  uv run python -m experiments.benchmarks.streaming_suite.run_suite eval --bench all --mode mock
+
+  # Real 4B evaluation (guarded by pre-flight RAM/swap safety check; requires explicit --mode llm):
+  HF_HUB_OFFLINE=1 uv run python -m experiments.benchmarks.streaming_suite.run_suite eval \\
+      --bench emem --mode llm --max-tasks 200 --kv-mode q8
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from experiments.benchmarks.streaming_suite import (  # noqa: E402
+    DATA_ROOT,
+    RESULTS_ROOT,
+    check_memory_preflight,
+)
+from experiments.benchmarks.streaming_suite.emem_crafter import (  # noqa: E402
+    build_emem_crafter_200,
+    evaluate_emem_crafter,
+)
+from experiments.benchmarks.streaming_suite.proagent_adapter import (  # noqa: E402
+    evaluate_proagentbench,
+    fetch_proagentbench_200,
+)
+from experiments.benchmarks.streaming_suite.vending_bench import (  # noqa: E402
+    generate_vending_manifest,
+    run_vending_with_agent,
+)
+
+
+def _selected(bench: str) -> list[str]:
+    if bench == "all":
+        return ["proagent", "emem", "vending"]
+    return [bench]
+
+
+def cmd_fetch(args: argparse.Namespace) -> None:
+    for name in _selected(args.bench):
+        t0 = time.perf_counter()
+        if name == "proagent":
+            out = fetch_proagentbench_200(target_n=args.n_tasks)
+            data = json.loads(out.read_text(encoding="utf-8"))
+            print(
+                f"[proagent] Ready: {out} "
+                f"({data['total_checkpoints']} checkpoints: {data['positives']} pos / {data['negatives']} neg "
+                f"across {data['total_stream_events']} events, {len(data['participants'])} participants) "
+                f"[{time.perf_counter() - t0:.1f}s]"
+            )
+        elif name == "emem":
+            out = build_emem_crafter_200(
+                steps_per_seed=args.crafter_steps,
+                target_n=args.n_tasks,
+                save_frames=not args.no_frames,
+            )
+            manifest = json.loads((out.parent / "manifest.json").read_text(encoding="utf-8"))
+            print(
+                f"[emem]     Ready: {out} ({manifest['total_questions']} Qs across {len(manifest['episodes'])} seeds: "
+                f"{manifest['category_counts']}) [{time.perf_counter() - t0:.1f}s]"
+            )
+        elif name == "vending":
+            out = generate_vending_manifest(max_days=args.vending_days)
+            payload = json.loads(out.read_text(encoding="utf-8"))
+            net_worths = [b["final_net_worth"] for b in payload["heuristic_baselines"]]
+            print(
+                f"[vending]  Ready: {out} ({len(payload['seeds'])} seeds x {payload['max_days']} days; "
+                f"heuristic net worth min=${min(net_worths):.2f}, mean=${sum(net_worths)/len(net_worths):.2f}) "
+                f"[{time.perf_counter() - t0:.1f}s]"
+            )
+
+
+def cmd_eval(args: argparse.Namespace) -> None:
+    if args.mode == "llm":
+        gate = check_memory_preflight(max_used_gib=args.max_mem_gib)
+        print(f"[preflight] {gate}")
+        if not gate["ok"] and not args.force:
+            raise SystemExit(
+                f"[ABORT] Memory pre-flight failed ({gate['mem_used_gib']} GiB used > {gate['limit_gib']} GiB "
+                f"or swapout={gate['swapout_mbps']} MB/s). Free RAM before loading the 4B model."
+            )
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out_dir = Path(args.out_dir) if args.out_dir else (RESULTS_ROOT / f"{stamp}_{args.mode}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary: dict[str, Any] = {"mode": args.mode, "bench": args.bench, "results": {}}
+
+    with tempfile.TemporaryDirectory(prefix="macjarvis_stream_bench_") as tmp_s:
+        tmp = Path(tmp_s)
+        for name in _selected(args.bench):
+            t0 = time.perf_counter()
+            if name == "proagent":
+                ds = DATA_ROOT / "proagentbench" / f"stream_{args.n_tasks}.json"
+                if not ds.is_file():
+                    raise SystemExit(f"Missing {ds}. Run `fetch --bench proagent` first.")
+                res = evaluate_proagentbench(
+                    ds,
+                    work_dir=tmp / "proagent",
+                    mode=args.mode,
+                    max_checkpoints=args.max_tasks,
+                    with_repl=not args.no_repl,
+                    budget=args.budget,
+                    kv_mode=args.kv_mode,
+                    memory_cap_mb=args.memory_cap_mb,
+                )
+                (out_dir / "proagent.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+                summary["results"]["proagent"] = {
+                    "when_to_assist": res["when_to_assist"],
+                    "how_to_assist": res["how_to_assist"],
+                    "elapsed_s": round(time.perf_counter() - t0, 2),
+                }
+                print(
+                    f"[proagent] F1={res['when_to_assist']['f1']} P={res['when_to_assist']['precision']} "
+                    f"R={res['when_to_assist']['recall']} FA={res['when_to_assist']['false_alarm']} "
+                    f"({time.perf_counter() - t0:.2f}s)"
+                )
+
+            elif name == "emem":
+                emem_root = DATA_ROOT / "emembench_crafter"
+                if not (emem_root / "manifest.json").is_file():
+                    build_emem_crafter_200(steps_per_seed=args.crafter_steps, target_n=args.n_tasks, save_frames=not args.no_frames)
+                res = evaluate_emem_crafter(
+                    emem_root,
+                    work_dir=tmp / "emem",
+                    mode=args.mode,
+                    max_questions=args.max_tasks,
+                    with_vision=args.with_vision,
+                    with_repl=not args.no_repl,
+                    budget=args.budget,
+                    kv_mode=args.kv_mode,
+                    memory_cap_mb=args.memory_cap_mb,
+                )
+                (out_dir / "emem.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+                summary["results"]["emem"] = {
+                    "total_questions": res["total_questions"],
+                    "overall_acc": res["overall_acc"],
+                    "overall_f1": res["overall_f1"],
+                    "by_category": res["by_category"],
+                    "elapsed_s": round(time.perf_counter() - t0, 2),
+                }
+                print(
+                    f"[emem]     N={res['total_questions']} Acc={res['overall_acc']} F1={res['overall_f1']} "
+                    f"({time.perf_counter() - t0:.2f}s)"
+                )
+
+            elif name == "vending":
+                seeds = [42, 43, 44] if args.mode == "mock" else [42]
+                ep_results = [
+                    run_vending_with_agent(
+                        tmp / f"vending_s{s}",
+                        seed=s,
+                        max_days=args.vending_days,
+                        with_llm=(args.mode == "llm"),
+                        with_repl=not args.no_repl,
+                        budget=args.budget,
+                        kv_mode=args.kv_mode,
+                        memory_cap_mb=args.memory_cap_mb,
+                    )
+                    for s in seeds
+                ]
+                (out_dir / "vending.json").write_text(json.dumps(ep_results, indent=2), encoding="utf-8")
+                mean_nw = round(sum(r["final_net_worth"] for r in ep_results) / len(ep_results), 2)
+                mean_units = round(sum(r["total_units_sold"] for r in ep_results) / len(ep_results), 1)
+                summary["results"]["vending"] = {
+                    "episodes": len(ep_results),
+                    "mean_net_worth": mean_nw,
+                    "mean_units_sold": mean_units,
+                    "bankrupt_count": sum(1 for r in ep_results if r["bankrupt"]),
+                    "elapsed_s": round(time.perf_counter() - t0, 2),
+                }
+                print(
+                    f"[vending]  Episodes={len(ep_results)} MeanNetWorth=${mean_nw:.2f} "
+                    f"MeanUnits={mean_units} ({time.perf_counter() - t0:.2f}s)"
+                )
+
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(f"\nSaved suite summary -> {out_dir / 'summary.json'}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Long-horizon streaming benchmark suite (ProAgentBench, EMemBench, Vending-Bench).")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_fetch = sub.add_parser("fetch", help="Download/generate compact ~200-task benchmark datasets.")
+    p_fetch.add_argument("--bench", choices=("proagent", "emem", "vending", "all"), default="all")
+    p_fetch.add_argument("--n-tasks", type=int, default=200)
+    p_fetch.add_argument("--crafter-steps", type=int, default=500)
+    p_fetch.add_argument("--vending-days", type=int, default=200)
+    p_fetch.add_argument("--no-frames", action="store_true")
+    p_fetch.set_defaults(func=cmd_fetch)
+
+    p_eval = sub.add_parser("eval", help="Evaluate mock/heuristic or real MacJarvisAgent on the suite.")
+    p_eval.add_argument("--bench", choices=("proagent", "emem", "vending", "all"), default="all")
+    p_eval.add_argument("--mode", choices=("mock", "llm"), default="mock")
+    p_eval.add_argument("--n-tasks", type=int, default=200)
+    p_eval.add_argument("--max-tasks", type=int, default=None)
+    p_eval.add_argument("--crafter-steps", type=int, default=500)
+    p_eval.add_argument("--vending-days", type=int, default=200)
+    p_eval.add_argument("--budget", type=int, default=16384)
+    p_eval.add_argument("--kv-mode", choices=("bf16", "q8", "q4"), default="q8")
+    p_eval.add_argument("--memory-cap-mb", type=float, default=16.0)
+    p_eval.add_argument("--with-vision", action="store_true")
+    p_eval.add_argument("--no-repl", action="store_true")
+    p_eval.add_argument("--no-frames", action="store_true")
+    p_eval.add_argument("--max-mem-gib", type=float, default=19.5)
+    p_eval.add_argument("--force", action="store_true")
+    p_eval.add_argument("--out-dir", type=str, default=None)
+    p_eval.set_defaults(func=cmd_eval)
+
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

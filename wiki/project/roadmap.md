@@ -14,6 +14,8 @@ We explore one step at a time, and the user picks the next step. (user, 2026-11-
 - **2026-11-26: Project setup.** Wrote `AGENTS.md`, defined the wiki structure, and ingested the [proposal](../sources/tinyml-project-proposal.md).
 - **2026-11-26: First core implementation.** The user asked for the simplest core: a StreamingLLM chatbot in `core/`, two model loaders, and a temporary chat TUI in `tui/chat/`. Built and run on Qwen3.5-4B; see [StreamingLLM harness on Qwen3.5-4B](../experiments/streaming-harness-qwen35-4b.md). It covers parts of steps 1 and 2 below. Still open in those steps: other models and quantizations, repeated speed runs, a full chunked load over the network, and a stream longer than 24,000 tokens.
 
+- **2026-11-29: Agent loop, memory folder and tools.** The user asked for a 16K window, a KV cache that persists, a capped memory folder with RAG and RLM tools, queries and notifications, and tests in debug mode. Built and unit-tested; see [Agent harness](../design/agent-harness.md) and [Memory and retrieval](../design/memory-and-retrieval.md). Still open: the live tests with the 4B (`experiments/agent/live.py`), a real embedding model, and plots in notifications.
+
 ## Exploration steps
 
 The user has said there are a few steps to explore but has not listed them yet. The list below is an agent draft, derived from the design areas and the proposal's week 1 work. The order and the contents are the user's to change.

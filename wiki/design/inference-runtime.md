@@ -92,6 +92,92 @@ Built and verified end-to-end on `Qwen3.5-4B-MLX-4bit` ([Phase 3 experiment](../
 - **32-layer real-checkpoint parity:** `32/32` exact greedy token match against stock `mlx_lm` (`cos = 0.99988–0.99990`) across `bf16/fp32`, `bf16/fp16`, and `q8/fp16`.
 - **Memory pressure win:** `mmap` + `Q8` ring KV + `FP16` in-place GDN cuts macOS dirty `ri_phys_footprint` at full 8K context by **`12.7×`** (`3,207 MiB` → **`251.7 MiB`**, with `2.26 GiB` text-only weights in clean OS-purgeable file-backed pages, `0.00 MiB` decode churn, and `104.8 ms` cold start vs `1,170 ms` MLX). Even in `resident` mode, total footprint drops by `697 MiB` (`3,207 → 2,510 MiB`) by stripping the `636 MiB` vision tower and eliminating MLX's `255–430 MiB` buffer pool.
 - **Speed & preemption:** Reaches `76.8 tok/s` (`78.4` GPU) at short ctx (vs `73.2 tok/s` stock MLX) and `67.8–68.1 tok/s` at wrapped 8K (`p95 = 15.14 ms` vs `15.80 ms` MLX) with **`0.000 ms`** StreamingLLM eviction (eliminating MLX `SinkCache`'s `13.97 ms` copy+re-RoPE stall). Peak kernel bandwidths hit `237.4 GB/s` (87% peak) on fused MLP gate/up and `226.4 GB/s` (83% peak) on tied `lm_head`. Splitting every 4 layers (`--yield-layers 4`) provides `<1.9 ms` GPU preemption at ~7% throughput cost (`63.2 tok/s`).
+- **3-Regime Concurrent Sub-Agent Router (`SubAgentRouter.swift` + `BatchShaders.swift`):** Dedicated `B > 1` kernel path sharing one static heterogeneous slot pool (zero state copy on join/leave, `240/240` exact token parity across dynamic `B=6 -> 5 -> 4 -> 3 -> 2 -> 1 -> 6` transitions with active mixed ring-wrapping). Routes `B=1` to fused single-agent scalar (`Shaders.swift`), `B=2..4` to register-unrolled weight-sharing QMV (`136.3 tok/s` / `2.02×` for Main@8K + 1 Sub@2K; `169.0 tok/s` / `2.51×` for Main@8K + 3 Sub@2K in `435 MiB` dirty RAM, `<3.0 ms` yield slices with `--yield-layers 4`), and `B=5..8` to hardware `8×8` `simdgroup_matrix` MMA (`338.3 tok/s` / `4.45×` short ctx; `290.6 tok/s` / `4.32×` quiet and `5.51×` under `33 W` contention for Main@8K + 7 Sub@2K in `678 MiB` dirty RAM).
+
+### Explicit Native-MLX Vision Support (`core/runtime/vision.py`)
+
+`mlx-community/Qwen3.5-4B-MLX-4bit` already bundles the full 24-layer Qwen3.5 vision tower (`vision_tower.*`, 297 BF16 tensors, 667 MB on disk), which `mlx_lm` normally strips during text-only loading. Added explicit opt-in multimodal support with **zero new Python dependencies** (macOS CoreGraphics + ImageIO via `ctypes` for JPEG/PNG decode & high-quality resize, native MLX for the vision encoder):
+- **`Qwen35VisionTower` (`core/runtime/vision.py`):** Exact native-MLX port of `Qwen3_5VisionModel` (`Conv3d` patch embedding, `align_corners=True` bilinear `pos_embed` interpolation, 2D axial RoPE, 24 bidirectional ViT blocks with `mx.fast.scaled_dot_product_attention`, and 2×2 `PatchMerger` projecting to LLM `hidden_size=2560`). Verified **297/297** exact tensor key and shape parity against the cached `Qwen3.5-4B-MLX-4bit` safetensors header without loading 4B weights.
+- **Explicit loading (`core/runtime/loading.py`):** `load_model(..., with_vision=True)` loads `vision_tower.*` from the same cached snapshot and attaches `model.vision_tower` + `model.vision_token_ids` (`248053`/`248054`/`248056`); `with_vision=False` (default) keeps 0 MB of vision weights in RAM.
+- **Multimodal `StreamingLLM` (`core/harness/streaming.py`):** `feed(text, images=...)` and `reply(text, images=...)` splice visual embeddings into `<|vision_start|><|image_pad|>...<|vision_end|>` spans and pass `input_embeddings` through `model(..., cache=self.cache, input_embeddings=...)` in `SinkCache.block` chunks. Raises cleanly if images are passed without a vision tower. `save()`/`restore()` preserves vision KV states on `"restored"` and strips un-replayable image placeholders on `"replayed"`.
+- **Latest-N screenshots & `view_image` tool (`core/agent/loop.py`, `tools.py`, `__main__.py`):** `--with-vision --vision-latest N` (default `0`, default `vision_max_pixels = 245,760` → ~240 visual tokens/image, ~1.5% of a 16K context) automatically attaches the latest `N` screenshots on `[ASK]` and unseen latest screenshots on `[TICK]` (skipped under `TRIM_MEMORY`+), and exposes a `view_image(path)` tool for on-demand visual inspection of older stored screenshots.
+- **Measured isolated benchmark on M4 Pro 24 GB (`mlx-community/Qwen3.5-4B-MLX-4bit`, `256 MB` MLX cache cap, `uv run python experiments/benchmarks/bench_vision.py`):**
+  - **Weight & peak footprint (`ri_phys_footprint`):** Text-only LLM `2,572.9 MiB` (`2.16 s` load) → +`Qwen35VisionTower` `3,156.1 MiB` (**`+583.2 MiB`**, `0.45 s` load); peak during single-image `8K` inference `3,584–3,675 MiB`; peak during `N=5` images in `16K` window `3,812–3,919 MiB` (`< 4 GiB`).
+  - **Exact KV cache cost:** `Qwen3.5-4B` has only `8` full-attention layers (`4` KV heads × `256` head dim × `2` B BF16 × `2` K/V = **`32.0 KiB/token`**; the other `24` Gated DeltaNet layers are fixed-size O(1) recurrent state). `SinkCache` allocates in `256`-token (`8.00 MiB`) blocks — verified empirically (`+0 / +8 / +16 / +24 MiB` across `135 / 228 / 476 / 874` visual tokens).
+  - **Resolution / token / latency / quality Pareto (`diagram` PNG & live Safari JPEG):**
+    - `tiny_480` (`153k` px, `480×288`, `135` vis tok, `4.22 MiB` KV): `121–229 ms` ViT encode, `377–502 ms` total feed — reads high-level layout/headlines but misreads fine diagram text (`RAQ/RLM`).
+    - `default_640` (`245k` px, `608×384`, `228` vis tok, `7.12 MiB` KV, `61–77 KB` JPEG): `313–359 ms` ViT encode, `596–996 ms` total feed (`10.5 ms` CoreGraphics JPEG decode) — **sweet spot**: reads exact diagram titles, stage labels, browser chrome, photos, and webpage body text cleanly.
+    - `medium_896` (`491k` px, `832–896×544`, `442–476` vis tok, `13.8–14.9 MiB` KV): `289–544 ms` ViT encode, `1.09–1.78 s` total feed — crisp typography for dense code/PDFs via on-demand `view_image`.
+    - `high_1280` (`921k` px, `1152–1216×736–768`, `864–874` vis tok, `27.0–27.3 MiB` KV): `601–1,080 ms` ViT encode, `2.05–3.32 s` total feed — diminishing returns for routine turns.
+  - **Latest-`N` scaling (`default_640`):** `N=1/2/3/5` = `228/456/684/1,140` visual tokens (`1.4% / 2.8% / 4.2% / 7.0%` of `16K` ctx), `7.1 / 14.3 / 21.4 / 35.6 MiB` KV, `1.00 / 1.85 / 2.76 / 4.41 s` total feed (`~0.88–1.00 s/img`), `77–386 KB` on disk.
+  - **Vs. Apple Vision `.fast` OCR on the same live Safari window:** OCR took `313.7 ms` capture+OCR + `437.3 ms` prefill (`138` tok, `4.31 MiB` KV, `751 ms` total) but produced a flattened snippet the 4B itself called "garbled"; `default_640` vision took `~1.0 s` feed (`+250 ms`, `+2.8 MiB` KV) while reading layout, images, and text accurately.
+
+### Fixed-Budget Ring KV Cache & Custom M4 Metal FlashAttention (2026-11-29)
+
+Following user direction (2026-11-29): keep `Qwen35VisionTower` weights intact (`+636 MiB`) for multimodal environment sensing, pack the compact system prompt + tool schemas (`1,053` tok text / `1,179–1,239` tok with vision) **inside** a single pre-allocated fixed-capacity KV buffer (`8K = 8,192`, `16K = 16,384`, `32K = 32,768`), track Total/Peak RAM and Unified-Memory (`DRAM ↔ GPU`) data movement over continuous decode tokens, and evaluate all methods with randomized interleaved trials.
+
+#### Method Definitions (Canonical Legend Names)
+
+All plots, wiki tables, and paper sections use the following four consistent method names:
+
+- **`Dynamic Sink (BF16)`:** Baseline `SinkCache` (`core/harness/streaming.py`) with stock `mlx_lm` attention (`mx.fast.scaled_dot_product_attention`). Allocates KV storage dynamically in `256`-token chunks and stores RoPE-rotated keys in BF16; on every wrap/eviction it slices, concatenates, and re-rotates the entire sliding window.
+- **`Ring KV (BF16)`:** Pre-allocated fixed-budget `RingSinkCache` (exact `budget` slots holding `[0, keep)` sink + `[keep, budget)` circular window) storing unrotated BF16 keys with O(1) pointer eviction (`0 B` copied, `0.000 ms`) and a 3-stage Slim-Register Fused Metal Ring FlashAttention pipeline (`core/harness/ring_attention.py`: Stage 0 `ring_prep_write` fusing `q_norm + RoPE(q) -> FP16` + `k_norm + in-place ring_write`; Stage 1 compile-time fixed-budget FlashDecoding Pass 1 with branchless 3-segment ring traversal, Zero-LUT angle-recurrence partial RoPE, `B_c = 4` blocked online softmax, and `GQA_PER_SG = 4`; Stage 2 `ring_reduce_gated` fusing `* sigmoid(gate)` into flat `(1, 1, 4096)` output for `o_proj`).
+- **`Ring KV (Q8)`:** Same pre-allocated fixed-budget ring and 3-stage fused Metal pipeline with symmetric group-64 8-bit KV quantization (`int8` + `bf16` scales, `1.94×` smaller KV RAM & DRAM traffic, 64-bit `uint2` coalesced loads), quantized in-place during Stage 0 and dequantized in registers during Stage 1. Achieves **100% greedy token parity** with `Dynamic Sink (BF16)` on `Qwen3.5-4B` at `16K` (`cos = 0.99996` per layer).
+- **`Ring KV (Q4)`:** Same pre-allocated fixed-budget ring and 3-stage fused Metal pipeline with affine group-64 4-bit KV quantization (`uint32`-packed nibbles + `bf16` scale/bias, `3.56×` smaller KV RAM & DRAM traffic, `cos = 0.992–0.993` per layer) for minimum RAM footprint and unified-memory bus pressure.
+
+*(Verified `18/18` unit & numerical parity tests in `tests/test_streaming.py`, including 3 consecutive fused wrap steps against reference `Qwen3NextAttention`.)*
+
+#### Statistically Significant 8-Layer Attention Microbenchmark (`N = 20` Randomized Interleaved Trials)
+
+Measured on Apple M4 Pro (`PYTHONPATH=. uv run python experiments/metal_kernels/bench_ring_kv_stat.py`, `experiments/metal_kernels/results/ring_kv_stat_8k_16k_32k.json`, 8 full-attention layers batched per decode step, Student-$t$ 95% CI, paired two-sided $t$-test vs. `Dynamic Sink (BF16)`):
+
+| Budget | `Dynamic Sink (BF16)` | `Ring KV (BF16)` | `Ring KV (Q8)` | `Ring KV (Q4)` |
+| --- | --- | --- | --- | --- |
+| **`8K` (`8,192`)** | `1.90 ± 0.06 ms` | **`1.69 ± 0.02 ms`** (`1.13×`, `p=2.8e-7`) | **`1.59 ± 0.03 ms`** (`1.20×`, `p=2.6e-10`) | **`1.63 ± 0.03 ms`** (`1.17×`, `p=1.7e-7`) |
+| **`16K` (`16,384`)** | `3.77 ± 0.04 ms` | **`3.34 ± 0.04 ms`** (`1.13×`, `p=1.7e-12`) | **`3.17 ± 0.03 ms`** (`1.19×`, `p=7.1e-17`) | **`3.36 ± 0.06 ms`** (`1.12×`, `p=2.2e-12`) |
+| **`32K` (`32,768`)** | `6.22 ± 0.11 ms` | `6.97 ± 0.14 ms` (`0.89×`, `p=2.6e-8`) | `6.64 ± 0.12 ms` (`0.94×`, `p=3.4e-5`) | `7.25 ± 0.06 ms` (`0.86×`, `p=2.8e-13`) |
+
+*(An earlier non-interleaved note had misattributed transient GPU load to `char4` beating `uint2` by `1.32×`; a dedicated `N = 20` randomized interleaved ablation disproved that and showed 64-bit `uint2 + eager scale` is `~2.5%` faster than `char4`, `2.76 ± 0.03 ms` vs. `2.83 ± 0.04 ms`, `t = -2.9`.)*
+
+Continuous 8-layer decode trajectories across `8K`, `16K`, and `32K` (`768` decoded tokens crossing wrap; plotted in `wiki/report/figures/fig9_fixed_kv_ring_trajectory.png`): `Dynamic Sink (BF16)` suffers `37.3 / 122.7 / 157.6 ms` eviction stalls and `+620 / +881 / +1,393 MiB` transient KV RAM spikes, whereas `Ring KV (Q8)` holds `2.8 / 4.5 / 7.5 ms` max latency (`13–27×` lower tail), `132 / 264 / 528 MiB` flat KV RAM (`+8–32 MiB` scratch), and `-48.3%` to `-48.8%` KV DRAM traffic (`Ring KV (Q4)`: `-71.8%` to `-72.1%`, saving `558 GB` in 768 tokens at `32K`).
+
+#### Statistically Significant End-to-End `Qwen3.5-4B` + Vision (`16K`, `R = 5` Randomized Interleaved Rounds)
+
+Measured on Apple M4 Pro (`PYTHONPATH=. uv run python experiments/benchmarks/bench_e2e_4b_stat.py --rounds 5`, `experiments/benchmarks/results/e2e_4b_16k_stat/summary_stat.json`, plotted in `wiki/report/figures/fig10_e2e_4b_vision_16k_trajectory.png`). Each round runs all 4 methods in randomized order in fresh isolated subprocesses (`mlx-community/Qwen3.5-4B-MLX-4bit` + `+636 MiB` `Qwen35VisionTower` resident, `256 MiB` MLX buffer-cache cap, 1 real image fed, `512` continuous greedy decoded tokens crossing 2 eviction boundaries = `2,560` tokens & `10` evictions per method; Student-$t$ 95% CI, $df = 4$, paired two-sided $t$-test vs. same-round `Dynamic Sink (BF16)`):
+
+| Method | Avg Decode (tok/s) | Median / Max Latency (ms) | Peak Process RAM (MiB) | Transient MLX Spike (MiB) | KV RAM / 512-tok KV DRAM | Total DRAM / Bus Load | Greedy Parity |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **`Dynamic Sink (BF16)`** | `60.7 ± 0.9` | `16.27 ± 0.22` / `41.1 ± 18.3` | `4,480 ± 110` (`+177` spike) | `+485.8` | `512 MiB` / `256.9 GB` (`+2.9` evict) | `1,435 GB` (`170.1 ± 2.5 GB/s`) | Ref |
+| **`Ring KV (BF16)`** | `59.1 ± 1.1` | `16.85 ± 0.30` / **`22.8 ± 3.5`** (`p=0.023`) | **`4,097 ± 2`** (`-382`, `p=6.3e-4`) | **`+35.4`** (`13.7×` smaller) | `512 MiB` / `255.5 GB` (`0.0` evict) | `1,433 GB` (`165.4 ± 3.1 GB/s`) | **5/5 Exact** |
+| **`Ring KV (Q8)`** | **`60.0 ± 0.5`** | `16.57 ± 0.10` / **`21.7 ± 4.6`** (`p=0.019`) | **`3,805 ± 124`** (`-674`, `p=6.8e-4`) | **`+35.4`** (`13.7×` smaller) | **`264 MiB` / `131.7 GB` (`-48.7%`)** | **`1,310 GB` (`153.5 ± 1.4 GB/s`, `p=1.3e-5`)** | **5/5 Exact** |
+| **`Ring KV (Q4)`** | `58.6 ± 0.7` | `16.95 ± 0.15` / **`23.3 ± 4.9`** (`p=0.026`) | **`3,699 ± 118`** (`-781`, `p=3.5e-4`) | **`+46.5`** (`10.4×` smaller) | **`144 MiB` / `71.9 GB` (`-72.0%`)** | **`1,250 GB` (`143.1 ± 1.7 GB/s`, `p=6.5e-7`)** | Fluent |
+
+- **Exact Unified-Memory Breakdown (`16K`):** Every decode token streams `2,257.5 MiB` of 4-bit LLM weights + `98.2 MiB` across the 24 Gated DeltaNet recurrent caches (`49.1 MiB` state read + write) + the 8 full-attention KV layers (`512 / 264 / 144 MiB`). `Ring KV (Q8)` cuts KV traffic by **`48.7%`** (`-125.2 GB` over 512 tokens) and reduces total sustained memory-bus load by **`16.7 ± 1.8 GB/s` (`p = 1.3×10⁻⁵`)** while staying within `1.1%` (`0.7 tok/s`) of `Dynamic Sink (BF16)` average throughput, cutting worst-case eviction stalls by **`1.89×`** (`41.1 → 21.7 ms`, `p = 0.019`), and holding **`0 B` KV allocation / `+0.06 MiB` flat process-RAM variance** during decode (`-674 MiB` lower peak RAM, `p = 6.8×10⁻⁴`).
+
+#### 6-Way BF16/FP16 Ablation & Strong External Baselines (`Ollama`, `llama.cpp`, `16K`, Text-Only Parity)
+
+To isolate every architectural component at fixed BF16/FP16 KV precision (treating Q8/Q4 quantization as an orthogonal knob) and benchmark against strong production runtimes, we evaluated 6 methods strictly sequentially on `Qwen3.5-4B` (4-bit weights, text-only, `16,192`-token shared prompt + `512` continuous greedy decoded tokens crossing `16,384` and `16,640`, `N = 3` clean quiet-GPU `< 2 W` replicates per method; `experiments/benchmarks/bench_6way_bf16_stat.py` → `experiments/benchmarks/results/bench_6way_bf16_16k/summary_6way_quiet_stat.json`, plotted in `wiki/report/figures/fig11_6way_bf16_16k.png`):
+
+- **`Ollama`:** `ollama 0.40.19` serving `qwen3.5:4b` (`OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=f16`, `num_ctx=17408` — minimum `1024`-aligned window to survive `16,704` tokens).
+- **`llama.cpp`:** `llama-server 1.1.0` serving `unsloth/Qwen3.5-4B-GGUF` (`Q4_K_M`, `-ngl 99 -fa on -ctk f16 -ctv f16 -c 17408`). Note: on hybrid DeltaNet+Attention `Qwen3.5-4B`, `llama-server` explicitly logs `KV cache shifting is not supported for this context, disabling KV cache shifting` and hard-truncates at `n_ctx`, so neither `llama.cpp` nor `Ollama` can stream indefinitely inside a fixed `16K` budget.
+- **`No StreamingLLM`:** MLX `Qwen3.5-4B-MLX-4bit` (`with_vision=False`) with stock `mlx_lm` `KVCache` (unbounded growing BF16 KV cache, no eviction).
+- **`Dynamic Sink`:** MLX StreamingLLM `SinkCache` (dynamic `256`-tok growth, copy + re-RoPE eviction) + stock `mx.fast.scaled_dot_product_attention`.
+- **`Ring KV (MLX)`:** MLX StreamingLLM + pre-allocated `16,384`-slot `RingSinkCache` ($O(1)$ pointer eviction), using pure stock MLX ops (`export_logical` + `rope` + `fast.sdpa`, **no** custom Metal kernels).
+- **`Ring KV + Metal`:** MLX StreamingLLM + pre-allocated `RingSinkCache` + 3-stage Slim-Register Fused custom Metal kernels (`ring_prep_write` + `Ring FlashAttention` + `ring_reduce_gated`).
+
+| Method | Avg Decode (tok/s) | Median / Max Stall (ms) | Peak Dirty RAM (MiB) | Transient MLX Spike | Infinite 16K Stream? |
+| --- | ---: | ---: | ---: | ---: | :---: |
+| **`Ollama`** (`f16`, `17K`) | `52.4 ± 1.0` | `18.91 ± 0.48` / `33.8 ± 16.4` | `5,195 ± 94` | N/A | No (`n_ctx` cap) |
+| **`llama.cpp`** (`mmap`, `f16`, `17K`) | `50.4 ± 2.5` | `19.66 ± 0.43` / `23.4 ± 4.6` | `958 ± 32` *(+`2.5 GiB` `mmap` RSS `3,469`)* | N/A | No (`KV shift` unsupported) |
+| **`No StreamingLLM`** (MLX `KVCache`) | `60.0 ± 3.2` | `16.43 ± 0.58` / `24.8 ± 1.4` | `3,823 ± 90` *(grows `+8 MiB`/256t)* | `+288.1 MiB` | No (unbounded RAM) |
+| **`Dynamic Sink`** (MLX `SinkCache`) | `60.0 ± 1.1` | `16.35 ± 0.54` / **`73.4 ± 80.2`** | `3,904 ± 37` | `+487.0 MiB` | Yes (copy+re-RoPE stalls) |
+| **`Ring KV (MLX)`** (no Metal kernels) | **`43.6 ± 1.4`** | `22.62 ± 0.98` / `32.9 ± 17.1` | `3,858 ± 126` | `+282.7 MiB` *(every tok)* | Yes (slow per-step copy) |
+| **`Ring KV + Metal`** (full BF16) | **`59.6 ± 4.5`** | `16.52 ± 0.79` / **`24.8 ± 13.3`** | **`3,434 ± 272`** *(flat)* | **`+35.4 MiB`** (`13.8×` smaller) | **Yes (0 B eviction)** |
+
+- **Key statistical takeaways (Welch two-sided $t$-test vs. `Ring KV + Metal`, `4/4` MLX modes exact greedy parity):**
+  - **Custom Metal kernels are essential to make Ring KV fast:** Adding Ring KV without custom Metal kernels (`Ring KV (MLX)`) drops throughput from `60.0 → 43.6 tok/s` and pins transient GPU spikes at `+282.7 MiB` on *every* token; adding our fused Metal kernels (`Ring KV + Metal`) recovers **`+16.0 tok/s` (`1.37×`, `p = 2.1×10⁻³`)**, cuts peak dirty RAM by **`-424 MiB` (`p = 0.011`)**, and slashes transient spikes **`8.0×`**.
+  - **Vs. `Dynamic Sink`:** Same average speed (`59.6` vs `60.0 tok/s`, `p = 0.75`), **`3.0×` lower worst-case stall** (`24.8` vs `73.4 ms`, up to `98.8 ms`), **`-470 MiB` lower peak dirty RAM (`p = 0.016`)**, and **`13.8×` smaller transient GPU spikes** (`+35.4` vs `+487.0 MiB`).
+  - **Vs. `Ollama` & `llama.cpp`:** `Ring KV + Metal` is **`+7.2 tok/s` (`1.14×`) faster than `Ollama` (`p = 0.017`)** with **`-1,761 MiB` less dirty RAM (`p = 4.3×10⁻⁴`)**, and **`+9.2 tok/s` (`1.18×`) faster than `llama.cpp` (`p = 3.8×10⁻³`)** while actually supporting infinite bounded `16K` streaming on hybrid DeltaNet+Attention `Qwen3.5-4B` (whereas `llama.cpp` disables KV shifting and `mmap`s `3,469 MiB` total RSS).
 
 ## Unverified
 

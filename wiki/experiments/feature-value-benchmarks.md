@@ -21,14 +21,24 @@ End-to-end benchmarks and feature ablations in `experiments/benchmarks/` measuri
   - `uv run python experiments/benchmarks/eval_correctness.py`
   - `uv run python experiments/benchmarks/fetch_datasets.py`
   - `uv run python experiments/benchmarks/eval_real_benchmarks.py --babilong-n 3 --lme-per-type 5`
+  - `uv run python experiments/benchmarks/eval_oolong.py`
+  - `uv run python experiments/benchmarks/eval_kv_pool_tradeoffs.py`
+  - `uv run python experiments/benchmarks/eval_oolong_4way.py --context-id 9`
   - `/Users/alzhang/anaconda3/bin/python experiments/benchmarks/plot_benchmark.py`
   - `/Users/alzhang/anaconda3/bin/python experiments/benchmarks/plot_correctness.py`
   - `/Users/alzhang/anaconda3/bin/python experiments/benchmarks/plot_real_benchmarks.py`
+  - `/Users/alzhang/anaconda3/bin/python experiments/benchmarks/plot_oolong.py`
+  - `/Users/alzhang/anaconda3/bin/python experiments/benchmarks/plot_kv_pool.py`
+  - `/Users/alzhang/anaconda3/bin/python experiments/benchmarks/plot_oolong_4way.py`
 - **Figures:**
   - `experiments/benchmarks/figures/fig_bench1_adaptive_vs_static.png`
   - `experiments/benchmarks/figures/fig_bench2_ablation_value.png`
   - `experiments/benchmarks/figures/fig_bench3_correctness_eval.png`
   - `experiments/benchmarks/figures/fig_bench4_real_evals.png`
+  - `experiments/benchmarks/figures/fig_bench5_oolong_256k.png`
+  - `experiments/benchmarks/figures/fig_bench6_kv_pool_tradeoffs.png`
+  - `experiments/benchmarks/figures/fig_bench7_oolong_4way_summary.png`
+  - `experiments/benchmarks/figures/fig_bench7_oolong_4way_telemetry.png`
 
 ---
 
@@ -162,6 +172,73 @@ Long observation stream (`1K -> 16K` tokens) fed into `Qwen3.5-4B-MLX-4bit` with
   1. **Single-fact & temporal recall:** SQLite FTS5 + chronological sorting lifts LongMemEval-S `6×` (`10% -> 60%` overall; `100%` single-session-user, `80%` assistant & temporal-reasoning) and lifts BABILong `QA1` to **`100%` (9/9)** through `32K` tokens in `< 2.2 ms`.
   2. **Hybrid DeltaNet retention:** On `QA3 @ 32K`, live `StreamingLLM` (`66.7%`) outperformed standalone BM25 RAG (`0%`) because `Qwen3.5-4B`'s 24 Gated DeltaNet recurrent layers still carry compressed state past full-attention `SinkCache` eviction—showing why combining live streaming state with external memory beats either alone.
   3. **Clear roadmap for next retrieval gains:** Remaining misses are cleanly explained by two known gaps of lexical BM25: (a) **semantic/lexical gap** on `single-session-preference` (`20%`), motivating local embeddings; and (b) **multi-step aggregation & hidden-actor chaining** on `multi-session` (`20%`) and `QA2/QA3 @ 16K–32K` (`0%`), motivating an iterative RLM search loop.
+
+---
+
+## Benchmark F: Real RLM Benchmark — OOLONG `trec_coarse` `256K` (All 50 Questions)
+
+**Scripts:** `experiments/benchmarks/eval_oolong.py`, `experiments/benchmarks/plot_oolong.py`  
+**Dataset:** `oolongbench/oolong-synth` (`validation`, `trec_coarse`, `context_len=262144` — all 50 questions across 2 unique 256K contexts of `6,374` lines each, `1.26 MB` deduplicated JSON)  
+**Raw data:** `experiments/benchmarks/results/bench_f_oolong/summary.json` (plus per-context memoized `Qwen3.5-4B` line labels `labels_ctx9.json` & `labels_ctx10.json`)  
+**Figure:** `experiments/benchmarks/figures/fig_bench5_oolong_256k.png`
+
+Compared **Live `StreamingLLM` Alone (4K window)** vs. **Minimal RLM (Sandboxed Python REPL + Local `Qwen3.5-4B` `sub_lm` batch classifier)** on all 50 official 256K questions at flat **`2.64–3.07 GB` RAM** (`256 MB` MLX cache cap, 100% local):
+
+| OOLONG `trec_coarse` `256K` Task | `n` | Live `StreamingLLM` Alone (4K) | Minimal RLM (Python REPL + 4B `sub_lm`) |
+| --- | ---: | ---: | ---: |
+| `MOST_FREQ` (exact label) | 4 | 0.0% | **100.0% (4/4)** |
+| `LEAST_FREQ` (exact label) | 4 | 25.0% | **75.0% (3/4)** |
+| `RELATIVE_FREQ` (exact comparison) | 30 | 0.0% | **76.7% (23/30)** *(92% on 25 non-REPL-error Qs)* |
+| `NUMERIC_ONE_CLASS` (`0.75^|d|`) | 12 | 0.0% (`100.2%` rel err) | **3.6%** (`34.1%` mean rel err; best: **`1,702` vs `1,699`** = `0.18%` err!) |
+| *Global 6,374-line slice (`input_subset=False`)* | 43 | 2.3% | **56.8%** |
+| *User-filtered slice (`input_subset=True`)* | 7 | 0.0% | **85.7% (6/7)** |
+| **OVERALL OFFICIAL OOLONG SCORE** | **50** | **2.0%** | **60.9% (30.4× gain)** |
+
+- **REPL reliability:** `45 / 50 (90%)` of `Qwen3.5-4B`-generated Python snippets executed cleanly inside the sandboxed REPL (the 5 failures were `TypeError` passing a `list` to `re.search` on Context #10).
+- **Memory & latency:** Labeling all unique TREC questions in a 256K context took `258.5 s` (`62` batches, Context #10) and `288.0 s` (`71` batches, Context #9) while keeping OS footprint completely flat at **`3.00–3.07 GB`** (end `2,708 MB`) — proving a 4B local MacBook agent can solve 256K-token global aggregation tasks without ever materializing a 256K KV cache.
+
+---
+
+## Benchmark G: Dynamic Global KV-Pool & Batched Depth-1 Sub-Agent Tradeoff Space
+
+**Implementation:** `core/harness/pool.py` (`GlobalKVPool`), `StreamingLLM.set_window_size()`, `MacJarvisAgent._subagents()` (`BatchGenerator` + per-step `_pace()`), `StrategySpec.max_subagent_parallel` (`S0=4`, `S1=2`, `S2–S4=0`), `SandboxedRepl(extra_read_only=...)` (`CONTEXT_DIR` kernel-enforced RO mount).  
+**Scripts:** `experiments/benchmarks/eval_kv_pool_tradeoffs.py`, `experiments/benchmarks/plot_kv_pool.py`  
+**Raw data:** `experiments/benchmarks/results/bench_g_kv_pool/summary.json`  
+**Figure:** `experiments/benchmarks/figures/fig_bench6_kv_pool_tradeoffs.png`
+
+Measured on `Qwen3.5-4B-MLX-4bit` (`256 MB` MLX cache cap) with a live **`12,133`-token** main `StreamingLLM` (`433.1 MiB` KV+GDN state: `32 KB/tok` KV + `49.1 MiB` Gated DeltaNet) executing a **16-batch OOLONG `256K` sub-agent burst** (`400` TREC lines) from inside the macOS Seatbelt `SandboxedRepl` reading read-only `CONTEXT_DIR` under a **`512 MiB`** global state cap (`requested_slots=4`, `sub_budget=2048`):
+
+| `GlobalKVPool` Policy | Granted `B` | 16-Batch Burst Time | Aggregate Decode Speed | Peak OS RAM | Peak RAM vs. Unbounded | Transition (`shrink/spill + restore`) | Main Tokens Evicted | Post-Burst Direct Recall (`Early / Recent`) | Recall w/ `FolderIndex.search()` |
+| --- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: |
+| `unbounded` *(baseline)* | 4 | 15.88 s | 94.9 tok/s | 5,222 MB | — | 0.0 ms | 0 | 100% (`T / T`) | 100% |
+| `evict_main` *(shrink main)* | 3 | **17.05 s** | **88.4 tok/s** | **4,574 MB** | **−648 MB** | **6.4 ms** (`5.7 + 0.7`) | 8,192 | 50% (`F / T`) | **100%** (`<1 ms`) |
+| `cap_parallel` *(throttle `B`)* | 1 | 27.75 s | 53.3 tok/s | **4,264 MB** | **−958 MB** | **0.0 ms** | 0 | **100% (`T / T`)** | 100% |
+| `spill_main` *(SSD offload)* | **4** | **15.70 s** | **96.0 tok/s** | **4,734 MB** | **−488 MB** | **185.3 ms** (`85.3 + 100.0`) | **0** | **100% (`T / T`)** | **100%** |
+
+- **Microbenchmark scaling (`mlx_lm.batch_generate` on `Qwen3.5-4B`, short prompts):** `batch=1`: `48.1 tok/s` (`3,004 MB`) → `batch=2`: `135.0 tok/s` (`+133 MB`) → `batch=4`: `220.0 tok/s` (`+323 MB`) → `batch=8`: **`380.2 tok/s`** (`+568 MB`, `7.9×` throughput).
+- **Clear policy selection rule:** For single quick `subagent()` calls, `cap_parallel` (`0 ms` overhead, `−958 MB` peak) or `evict_main` (`6.4 ms`, backed by chronological `FolderIndex.search()`) is cheapest; for multi-batch `subagents()` bursts, **`spill_main`** pays only **`185.3 ms`** of NVMe I/O (`~5.1 GB/s`) to deliver **fastest burst (`15.70 s`, `1.77×` vs `cap_parallel`)**, **`−488 MB` peak RAM**, AND **`100%` zero-loss main KV retention**.
+
+---
+
+## Benchmark H: Isolated 4-Way Comparison on OOLONG `trec_coarse` 256K (Accuracy + Energy + Thermals + RAM + Decode Speed)
+
+**Scripts:** `experiments/benchmarks/eval_oolong_4way.py`, `experiments/benchmarks/plot_oolong_4way.py`  
+**Raw data:** `experiments/benchmarks/results/bench_h_oolong_4way/{summary,base_model,agent_no_repl,rlm,agent_full}.json`  
+**Figures:** `experiments/benchmarks/figures/fig_bench7_oolong_4way_summary.png`, `experiments/benchmarks/figures/fig_bench7_oolong_4way_telemetry.png`
+
+Measured on Apple M4 Pro (`24.0 GiB` RAM, AC power, `mlx-community/Qwen3.5-4B-MLX-4bit`, `HF_HUB_OFFLINE=1`, `temp=0.0`, `256 MB` MLX cache cap) on **OOLONG `trec_coarse` 256K Context #9** (`6,374` lines, `3,531` unique instances, `25` official questions, **100% live from scratch — zero pre-cached labels**). Each system ran in its own fresh isolated subprocess after pre-flight host-isolation checks (`competing=0`, `gpu_power_w <= 3 W`) and inter-run thermal cooldown (`settled 61.6–66.4°C`), with 4 Hz zero-root Apple Silicon hardware telemetry (`SensorMonitor`):
+
+| System | Official OOLONG Score | Breakdown (`CMP / LBL / NUM`) | Wall Time (`s` / `s/Q`) | Total Sys Energy (`kJ`) | SoC Active Energy (`kJ`: CPU+GPU+BW) | GPU Energy (`kJ`) | Mean / Peak RAM (`MB`) | Start / Mean / Peak Die Temp (`°C`) | Decode Speed (`Main / Sub / Overall tok/s`) |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: |
+| **`base_model`** *(16K Stream)* | 24.0% | `40% / 0% / 0%` | 58.7 s (`2.4`) | 4.87 kJ | 2.59 kJ | 1.92 kJ | 3,656 / 3,854 | `63.9 / 67.8 / 76.1` | `46.9 / — / 46.9` |
+| **`agent_no_repl`** *(MacJarvis w/o REPL)* | 16.0% | `27% / 0% / 0%` | 188.5 s (`7.5`) | 14.22 kJ | 7.39 kJ | 5.09 kJ | 3,647 / 4,027 | `66.8 / 70.4 / 79.5` | `54.4 / — / 54.4` |
+| **`rlm`** *(Stateless 4K + Seatbelt REPL + B=4)* | **64.1%** | `87% / 75% / 0.3%` | 219.1 s (`8.8`) | 18.69 kJ | 10.27 kJ | 6.32 kJ | 4,085 / 5,832 | `65.8 / 75.3 / 81.6` | `68.4 / 85.7 / 81.5` |
+| **`agent_full`** *(Full MacJarvis + `GlobalKVPool("auto")`)* | **56.1%** | `80% / 50% / 0.3%` | 284.8 s (`11.4`) | 22.19 kJ | 12.03 kJ | 7.47 kJ | 4,130 / 5,853 | `62.0 / 73.2 / 79.8` | `55.3 / 83.6 / 73.7` |
+
+- **Why `agent_no_repl` (`16.0%`) loses even to `base_model` (`24.0%`):** On a global-aggregation benchmark across 6,374 lines, BM25+dense RAG (`search`/`read`) returns only top-5 chunks per step (`54` tool calls, `3.2×` slower, `2.86×` SoC energy vs. `base_model`) and still cannot aggregate counts globally.
+- **What the REPL + batched `subagents()` buys (`rlm` `64.1%`, `agent_full` `56.1%`):** **2.3–2.7× accuracy over `base_model`** and **3.5–4.0× over `agent_no_repl`**, achieving `93.3%` (`14/15`) on full-dataset pairwise comparisons and `100%` (`2/2`) on most/least labels (`1,685` vs `1,699` ground-truth count = `0.8%` error across 6,374 lines). Batched `B=4` `subagents()` lifted effective decode throughput to **`81.5 tok/s` (`rlm`)** and **`73.7 tok/s` (`agent_full`)** vs. `46.9 tok/s` single-stream `base_model`.
+- **`GlobalKVPool("auto")` validated end-to-end inside `agent_full`:** During Q1's 89-batch `subagents()` burst (`13,234` sub-agent tokens), `GlobalKVPool("auto")` automatically selected **`spill_main`** (`178.7 ms` spill + `132.4 ms` restore, `0` tokens evicted, full `B=4` at `83.6 tok/s` — `97.6%` of raw RLM burst speed). As a result, `agent_full` stayed within **`+21 MB` peak RAM (`5,853 MB` vs `5,832 MB`)** and **`−1.8°C` cooler peak die temp (`79.8°C` vs `81.6°C`)** than stateless `rlm`, despite holding a full 12.8K live `StreamingLLM` window + SQLite FTS5/dense memory index!
+- **Why `agent_full` trailed `rlm` by 8 pts (`56.1%` vs `64.1%`):** Identical answers on Q1–Q22 (`14/15` counting comparisons, `2/2` most/least); the 2-question gap came solely from Q23 & Q24 (multi-user regex filter) hitting the `280`-token single-turn `<tool_call>` cap inside the 12.8K context.
 
 ## Related
 

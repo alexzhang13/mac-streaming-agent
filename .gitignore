@@ -228,3 +228,18 @@ __marimo__/
 
 # Downloaded external eval datasets (BABILong, LongMemEval)
 experiments/benchmarks/data/
+
+# Reproducible experiment & benchmark outputs (results, traces, state, generated plots)
+experiments/*/results/
+experiments/*/figures/
+
+# Compiled LaTeX draft and build artifacts
+wiki/report/*.pdf
+wiki/report/*.aux
+wiki/report/*.bbl
+wiki/report/*.blg
+wiki/report/*.fdb_latexmk
+wiki/report/*.fls
+wiki/report/*.out
+wiki/report/*.synctex.gz
+wiki/report/*.toc

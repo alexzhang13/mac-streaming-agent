@@ -79,19 +79,18 @@ _CLASSIFY_SYS = (
 )
 
 _REPL_SYS = (
-    "You are a Recursive Language Model (RLM) with access to a Python REPL over a 256K-token `context` string.\n"
-    "Available variables and functions in your REPL:\n"
-    "  - `context`: str (lines formatted as 'Date: <date> || User: <id> || Instance: <question>')\n"
-    "  - `classify_lines(lines: list[str]) -> list[str]`: classifies each data line into one of the 6 TREC labels:\n"
-    "    ['numeric value', 'human being', 'entity', 'description and abstract concept', 'location', 'abbreviation']\n"
-    "  - `Counter`, `re`\n"
-    "Write concise, bug-free Python code inside ```python ... ``` that:\n"
-    "  1. Extracts all lines containing ' || Instance: ' from `context`.\n"
-    "  2. If the question restricts to specific user ID(s) (e.g. 'user IDs 84905'), filters lines where User matches those ID(s).\n"
-    "  3. Calls `labels = classify_lines(lines)` and computes `counts = Counter(labels)`.\n"
-    "  4. Computes the exact answer required by the question and assigns it as a string to `FINAL_ANSWER`.\n"
-    "For 'least common' / 'most common', ensure all 6 TREC labels are considered (default count 0 if missing in a small subset) "
-    "ONLY if the question asks among the 6 labels; otherwise pick from `counts`.\n"
+    "You are a Recursive Language Model (RLM) writing short top-level Python code for a REPL over a 256K-token `context`.\n"
+    "Pre-loaded globals (no imports needed): `context: str`, `classify_lines(lines: list[str]) -> list[str]`, `Counter`, `re`.\n"
+    "Each data line in `context` has format: 'Date: <date> || User: <id> || Instance: <question>'.\n"
+    "`classify_lines(lines)` returns one of the 6 labels for each line:\n"
+    "  ['numeric value', 'human being', 'entity', 'description and abstract concept', 'location', 'abbreviation']\n"
+    "Rules:\n"
+    "  - Write SHORT top-level Python (<=15 lines, NO comments, NO helper functions) inside ```python ... ```.\n"
+    "  - Start with: `lines = [l for l in context.splitlines() if ' || Instance: ' in l]`\n"
+    "  - If the question mentions specific user ID(s) (e.g. 'user IDs 84905'), filter with `re.search(r'User: (\\d+)', l)`.\n"
+    "  - Call `counts = Counter(classify_lines(lines))`.\n"
+    "  - For least/most common, use `all_labels = ['numeric value', 'human being', 'entity', 'description and abstract concept', 'location', 'abbreviation']` and `counts.get(lbl, 0)`.\n"
+    "  - Assign the final formatted string to `FINAL_ANSWER`.\n"
     "Output ONLY one ```python ... ``` block."
 )
 
@@ -222,7 +221,14 @@ class SubLMClassifier:
 # Sandboxed Python REPL Execution (Minimal RLM)
 # ---------------------------------------------------------------------------
 
+def _safe_import(name: str, *args, **kwargs):
+    if name in ("re", "collections", "math", "datetime"):
+        return __import__(name, *args, **kwargs)
+    raise ImportError(f"Module '{name}' is not allowed in the RLM sandbox.")
+
+
 _SAFE_BUILTINS = {
+    "__import__": _safe_import,
     "len": len, "sum": sum, "min": min, "max": max, "sorted": sorted,
     "list": list, "dict": dict, "set": set, "tuple": tuple, "str": str,
     "int": int, "float": float, "bool": bool, "abs": abs, "round": round,
@@ -233,7 +239,10 @@ _SAFE_BUILTINS = {
 
 def _extract_code(text: str) -> str:
     m = re.search(r"```(?:python)?\s*\n(.*?)```", text, re.DOTALL)
-    return m.group(1).strip() if m else text.strip()
+    if m:
+        return m.group(1).strip()
+    cleaned = re.sub(r"^```(?:python)?\s*\n?", "", text.strip())
+    return re.sub(r"\n?```$", "", cleaned).strip()
 
 
 def run_rlm_repl_question(model, tokenizer, context: str, classifier: SubLMClassifier, question: str) -> tuple[str, str, bool]:

@@ -27,11 +27,18 @@ DTYPES = {
 }  # fmt: skip
 
 
-def load_model(repo: str, loader: str = "download", progress=None):
+def load_model(repo: str, loader: str = "download", progress=None, *, with_vision: bool = False):
     # MLX keeps freed buffers for reuse, by default without a useful limit. Measured on
     # Qwen3.5-4B, that grew the process from 2.7 GB to over 12 GB within 12,000 tokens.
     mx.set_cache_limit(BUFFER_CACHE_BYTES)
-    return LOADERS[loader](repo, progress)
+    model, tokenizer = LOADERS[loader](repo, progress)
+    if with_vision:
+        from core.runtime.vision import load_vision_tower
+
+        tower, token_ids = load_vision_tower(repo)
+        model.vision_tower = tower
+        model.vision_token_ids = token_ids
+    return model, tokenizer
 
 
 def load_download(repo, progress=None):

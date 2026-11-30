@@ -39,6 +39,13 @@ Measured across 4 live apps (`Cursor`, `Notion`, `Safari`, `ChatGPT`) in [Enviro
 - Native Retina `.fast` (`max_width = 0`) hits **90.8–95.7%** recall on Cursor, Notion, and ChatGPT in **114–143 ms** (5× faster than `.accurate`), making it the calibrated `balanced` default.
 - `.accurate @ 1280px` hits **95–98%** recall across all 4 apps (including small Safari typography) in **386–842 ms**, making it the `rich` default.
 
+### Explicit Raw Screenshot Storage & Vision Pipeline (2026-11-29)
+
+Raw screenshot storage is **explicitly opt-in** (`CaptureBudget.save_images = False` by default; CLI `--save-images` or `--with-vision`):
+- **Single-capture, dual-resolution saving (`MacObserver`):** When `save_images=True`, `VisionOCR.captureAndOCR` downscales and JPEG-encodes the already-captured `CGImage` (`image_max_width = 768`, `jpeg_quality = 0.75`, ~30–60 KB) **only on non-dHash-skipped frames**, while Apple Vision `.fast` OCR still receives the full native Retina image. Passing `level="off"` captures and saves compact JPEGs without ever waking Apple Vision (`ocr_ms = 0`).
+- **Privacy & retention:** The pre-capture `PrivacyPolicy` gate runs before any screenshot capture (password managers and Private/Incognito windows never produce image files). Duplicate text-deduped frames unlink their temporary screenshot immediately, `MacEnvironment` enforces a rolling `max_screenshots` cap (default `200`), and `MemoryFolder` stores screenshots under read-only, expendable `screenshots/YYYY-MM-DD/` (skipped by `FolderIndex` text FTS5 and deleted oldest-first under the folder size cap).
+- **DB & agent integration:** `Observation` and `ObservationStore` persist `image_path`, `image_width`, and `image_height` (with automatic migration on existing DBs and `recent_images()` / `rlm_tools()["get_recent_images"]`). `AgentEnvironment` automatically disables `save_images` when `AdaptivePolicy` drops to `minimal`.
+
 ## Unverified
 
 Candidate additional signals not yet implemented:

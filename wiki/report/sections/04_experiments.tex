@@ -192,3 +192,204 @@ Background Tokens Generated (idle) & 3,012\,tok & \textbf{1,267\,tok} & Preserve
   \caption{Experiment 6: Static unthrottled baseline vs.\ DVFS-aware closed-loop adaptive controller over the 52-second multi-workload scenario. The controller reacts within $8.6$--$29.5$\,ms, remains cleanly yielded during foreground work, and executes an oscillation-free hysteresis ramp ($35\% \rightarrow 100\%$) upon idle recovery.}
   \label{fig:exp6}
 \end{figure}
+
+\subsection{Experiment 7: Zero-Allocation Native Metal Runtime vs.\ MLX, \texttt{llama.cpp}, and Ollama}
+\label{sec:exp-native-metal}
+
+To test whether custom Apple Silicon Metal kernels can cut memory pressure and scheduling overhead below general-purpose local serving engines, we built a standalone zero-allocation Swift+Metal runtime (\texttt{MacMetalLLM} in \texttt{core/runtime/native\_metal/}) for \texttt{Qwen3.5-4B-MLX-4bit}. Key runtime design elements include: (1)~an offline text-only 64-byte-aligned weight packer (\texttt{qwen35\_4b\_q4.mmetal}, $2{,}257.7$\,MiB) that strips $636$\,MiB of unused vision-tower/MTP tensors and supports clean OS-purgeable \texttt{mmap} loading; (2)~11 fused $B=1$ Metal shaders ($203$ dispatches/token vs.\ $\sim 550$--$600$ in stock MLX) combining \texttt{RMSNorm+QMV4+SwiGLU}, in-place \texttt{fp16} Gated DeltaNet recurrence, and zero-copy StreamingLLM ring-buffer FlashDecoding with inline \texttt{Q8} KV dequantization ($0.000$\,ms eviction); (3)~a static $2.56$\,MiB scratch arena ($0.00$\,MiB decode churn); and (4)~layer-chunked command-buffer yielding (\texttt{--yield-layers N}) for sub-2\,ms GPU preemption. Across all 32 real layers, \texttt{MacMetalLLM} matches stock \texttt{mlx\_lm} with \textbf{32/32 exact greedy token parity} ($\cos = 0.99988$--$0.99990$) in \texttt{bf16/fp32}, \texttt{bf16/fp16}, and \texttt{q8/fp16}.
+
+We compare \texttt{MacMetalLLM} head-to-head against three serving baselines on the same 24\,GB M4 Pro (Figure~\ref{fig:exp7}, Table~\ref{tab:exp7}): \textbf{Stock \texttt{mlx\_lm 0.32.2}} (256\,MB cache cap, \texttt{SinkCache}), \textbf{\texttt{llama.cpp 1.1.0}} (\texttt{ggml 1.1.1}, \texttt{unsloth/Qwen3.5-4B-GGUF} \texttt{Q4\_K\_M}, FlashAttention \texttt{-fa 1}), and \textbf{Ollama 0.40.19} (\texttt{qwen3.5:4b}, \texttt{num\_ctx=8192}). Because an external $\sim 33$\,W ($99.8\%$-active) GPU workload ran during the \texttt{llama.cpp} and Ollama baseline sweeps, we also re-ran \texttt{MacMetalLLM} under the \emph{identical $33$\,W GPU contention} for apples-to-apples speed measurements; dirty footprints (\texttt{ri\_phys\_footprint}) and resident RSS are deterministic.
+
+\begin{table}[H]
+\centering
+\caption{Experiment 7: 4-way local runtime comparison on \texttt{Qwen3.5-4B} (4-bit, 8K context) on Apple M4 Pro (24\,GB). Memory footprints are deterministic; decode speeds report both quiet ($<2$\,W) and paired contended ($33$\,W) GPU conditions.}
+\label{tab:exp7}
+\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Runtime \& Config (8K ctx)} & \textbf{Dirty Footpr.} & \textbf{Total RSS} & \textbf{Cold Load} & \textbf{Quiet 8K / Short} & \textbf{33\,W 8K / Short} & \textbf{8K Evict / Churn} \\
+\midrule
+Ollama 0.40 (default)* & 4,250.2\,MiB & (2 procs) & 2,312\,ms & --- & --- / 17.8\,tok/s & --- \\
+Ollama 0.40 (FA + \texttt{q8\_0})* & 4,253.5\,MiB & (2 procs) & 1,608\,ms & --- & --- / 18.8\,tok/s & --- \\
+\texttt{llama.cpp 1.1.0} (res, \texttt{q8\_0}) & 3,722.6\,MiB & 3,163.3\,MiB & --- & --- & 11.1 / ---\,tok/s & --- \\
+Stock MLX (256\,MB cap) & 3,207.0\,MiB & $\sim$3,207\,MiB & 1,170\,ms & 68.0 / 73.2\,tok/s & --- & 13.97\,ms / +23.6\,MiB \\
+\texttt{llama.cpp 1.1.0} (\texttt{mmap}, \texttt{f16}) & 867.9\,MiB & 3,320.2\,MiB & --- & --- & 11.4 / 11.7\,tok/s & --- \\
+\texttt{llama.cpp 1.1.0} (\texttt{mmap}, \texttt{q8\_0}) & 628.8\,MiB & 3,082.6\,MiB & --- & --- & 11.5 / ---\,tok/s & --- \\
+\texttt{MacMetalLLM} (res, \texttt{q8/fp16}) & 2,509.8\,MiB & 2,509.8\,MiB & 240\,ms & \textbf{68.1 / 76.8}\,tok/s & \textbf{16.5 / 18.0}\,tok/s & \textbf{0.00\,ms / 0.00\,MiB} \\
+\textbf{\texttt{MacMetalLLM} (\texttt{mmap}, \texttt{q8/fp16})} & \textbf{251.7\,MiB} & \textbf{$\sim$2,510\,MiB} & \textbf{104.8\,ms} & \textbf{67.8 / $\sim$76}\,tok/s & \textbf{16.2} / ---\,tok/s & \textbf{0.00\,ms / 0.00\,MiB} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig7_native_metal_baselines.png}
+  \caption{Experiment 7: 4-way comparison of Ollama 0.40, \texttt{llama.cpp 1.1.0}, Stock MLX, and \texttt{MacMetalLLM} across 8K dirty vs.\ clean \texttt{mmap} memory footprint (A), quiet vs.\ paired $33$\,W contended decode throughput (B), and cold-load/eviction/churn overheads (C).}
+  \label{fig:exp7}
+\end{figure}
+
+Three findings stand out across the four runtimes:
+\begin{itemize}
+  \item \textbf{Dirty memory pressure ($2.5\times$--$16.9\times$ lower):} \texttt{MacMetalLLM} (\texttt{mmap}, \texttt{q8/fp16}) holds only \textbf{$251.7$\,MiB} of dirty anonymous memory at 8K context---$2.5\times$ smaller than \texttt{llama.cpp} (\texttt{mmap}, \texttt{q8\_0}, $628.8$\,MiB due to its prefill compute scratch buffer and \texttt{fp32} GDN states), $12.7\times$ smaller than Stock MLX ($3{,}207.0$\,MiB), and $16.9\times$ smaller than Ollama 0.40 ($4{,}250$--$4{,}254$\,MiB, which internally spawns an MLX runner subprocess with a $4$\,GiB workspace and ignores \texttt{OLLAMA\_KV\_CACHE\_TYPE=q8\_0}). Even total resident RSS ($\sim 2{,}510$\,MiB) is $573$\,MiB below \texttt{llama.cpp} (\texttt{mmap}, \texttt{q8\_0}) while keeping $2.26$\,GiB in clean file-backed pages that macOS can reclaim with zero swap-out I/O.
+  \item \textbf{Contended decode and cold start:} Under identical $33$\,W GPU contention, \texttt{MacMetalLLM} ($16.2$--$16.5$\,tok/s at 8K, $18.0$\,tok/s short) outperforms \texttt{llama.cpp 1.1.0} ($11.1$--$11.5$\,tok/s at 8K, $11.7$\,tok/s short) by \textbf{$1.41$--$1.54\times$} and matches Ollama's MLX runner ($17.8$--$18.8$\,tok/s), while cold-loading $11.2\times$ faster than Stock MLX ($104.8$ vs.\ $1{,}170$\,ms) and $15$--$22\times$ faster than Ollama ($1{,}608$--$2{,}312$\,ms). On quiet GPU, fused MLP gate/up hits $237.4$\,GB/s ($87\%$ of M4 Pro peak) and \texttt{--yield-layers 4} achieves $<1.9$\,ms GPU preemption at $63.2$\,tok/s.
+  \item \textbf{Prefill gap:} Both \texttt{llama.cpp} ($486.2$\,tok/s on \texttt{pp512}) and Ollama ($482.8$\,tok/s on \texttt{pp566}) use batched $L>1$ prefill GEMMs, confirming batched prompt prefill as the highest-value remaining extension for \texttt{MacMetalLLM}.
+\end{itemize}
+
+\subsection{Experiment 8: 3-Regime Concurrent Sub-Agent Routing ($B > 1$)}
+\label{sec:exp-subagents}
+
+In \macjarvis{}, $B>1$ inference arises specifically from \textbf{concurrent RLM sub-agents} whose active concurrency $B \le 8$ and per-slot KV budgets (e.g., Main Agent Slot~0 at $8{,}192$ tokens plus ephemeral Sub-Agent Slots~1--7 at $2{,}048$ tokens) are controlled by the agent harness. Rather than compromising $B=1$ latency or forcing a single batch kernel across all $B$, \texttt{SubAgentRouter.swift} + \texttt{BatchShaders.swift} manage one static heterogeneous slot pool and explicitly route each step across \textbf{three Metal kernel regimes} with zero state copy on dynamic join/leave:
+\begin{enumerate}
+  \item \textbf{Route 1 ($B=1$):} Dispatches the fused single-agent scalar kernels (\texttt{Shaders.swift}) directly on that slot's buffer slice.
+  \item \textbf{Route 2 ($B=2$--$4$):} Dispatches compile-time unrolled register-resident weight-sharing kernels (\texttt{qmv4\_small\_*\_b\{2..4\}}), reading each 4-bit weight word once and keeping \texttt{acc[0..B-1]} strictly in registers (zero thread-local stack spills, avoiding the 62--75\% column waste of an $8\times 8$ MMA tile at $B=2$--$3$).
+  \item \textbf{Route 3 ($B=5$--$8$):} Dispatches Apple M4 Pro hardware $8\times 8$ \texttt{simdgroup\_matrix} MMA kernels (\texttt{qmv4\_*\_mma\_batch}) with bank-conflict-free \texttt{sh\_w[32][72]} SRAM padding and 64-bit \texttt{uint2} coalesced loads, holding all 8 sub-agents in 2--4 FP32 accumulator registers per thread to eliminate the scalar register-spill cliff at $B=8$.
+\end{enumerate}
+Heterogeneous per-slot GDN recurrence and Ring-SDPA (\texttt{BF16} and \texttt{Q8}) are driven by a compact \texttt{SubAgentSlotMeta[B]} descriptor. Across 6 heterogeneous prompts exercising all three routes dynamically ($B=6\rightarrow 5\rightarrow 4\rightarrow 3\rightarrow 2\rightarrow 1\rightarrow 6$) with active mixed ring-wrapping (\texttt{evictions=[0,10,0,8,5,0]}), \texttt{SubAgentRouter} achieves \textbf{240/240 exact greedy token parity} against solo $B=1$ runs across both \texttt{bf16/fp32} and \texttt{q8/fp16}.
+
+\begin{table}[H]
+\centering
+\caption{Experiment 8: 3-regime \texttt{SubAgentRouter} scaling (\texttt{Qwen3.5-4B} \texttt{mmap}, \texttt{q8/fp16}) on M4 Pro compared against single-agent \texttt{llama.cpp 1.1.0} and Ollama 0.40 baselines.}
+\label{tab:exp8}
+\small
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+\textbf{Configuration} & \textbf{Route / Engine} & \textbf{Step (ms)} & \textbf{Per-Agent} & \textbf{Aggregate} & \textbf{Speedup} & \textbf{Dirty RAM} \\
+\midrule
+\multicolumn{7}{@{}l}{\emph{Quiet GPU ($<2$\,W) --- Heterogeneous MacJarvis Pool (Main@8K + $(B-1)$ Sub-Agents@2K)}} \\
+$B=1$ (Main@8K) & \texttt{B=1\_single\_agent} & 14.85 & 67.3\,tok/s & 67.3\,tok/s & $1.00\times$ & 434.5\,MiB \\
+$B=2$ (Main@8K + 1 Sub@2K) & \texttt{B=2\_small\_batch} & \textbf{14.67} & \textbf{68.2\,tok/s} & \textbf{136.3\,tok/s} & \textbf{$2.02\times$} & 434.7\,MiB \\
+$B=4$ (Main@8K + 3 Sub@2K) & \texttt{B=4\_small\_batch} & 23.66 & 42.3\,tok/s & 169.0\,tok/s & $2.51\times$ & 434.9\,MiB \\
+$B=4$ + \texttt{--yield-layers 4} & \texttt{B=4\_small\_batch} (8 CBs) & 24.89 & 40.2\,tok/s & 160.7\,tok/s & ($2.93$\,ms slice) & 434.9\,MiB \\
+$B=8$ (Main@8K + 7 Sub@2K) & \texttt{B=8\_mma\_tensor} & \textbf{27.53} & \textbf{36.3\,tok/s} & \textbf{290.6\,tok/s} & \textbf{$4.32\times$} & \textbf{678.3\,MiB} \\
+$B=8$ (Short ctx=128 ceiling) & \texttt{B=8\_mma\_tensor} & \textbf{23.65} & \textbf{42.3\,tok/s} & \textbf{338.3\,tok/s} & \textbf{$4.45\times$} & \textbf{337.5\,MiB} \\
+\midrule
+\multicolumn{7}{@{}l}{\emph{Paired Contended GPU ($\sim 33$\,W foreground load) vs.\ External Baselines}} \\
+\texttt{llama.cpp 1.1.0} (\texttt{mmap}, \texttt{q8\_0}, 8K) & 1 agent (baseline) & 86.85 & 11.5\,tok/s & 11.5\,tok/s & $1.00\times$ (LC) & 628.8\,MiB \\
+Ollama 0.40 (FA + \texttt{q8\_0}, short) & 1 agent (baseline) & 53.30 & 18.8\,tok/s & 18.8\,tok/s & $1.63\times$ (LC) & 4,253.5\,MiB \\
+\texttt{MacMetalLLM} $B=1$ (Main@8K) & \texttt{B=1\_single\_agent} & 71.46 & 14.0\,tok/s & 14.0\,tok/s & $1.22\times$ (LC) & 434.9\,MiB \\
+\texttt{MacMetalLLM} $B=4$ (Main+3 Sub) & \texttt{B=4\_small\_batch} & 115.29 & 8.7\,tok/s & 34.7\,tok/s & $3.02\times$ (LC) & 434.9\,MiB \\
+\textbf{\texttt{MacMetalLLM} $B=8$ (Main+7 Sub)} & \textbf{\texttt{B=8\_mma\_tensor}} & \textbf{103.73} & \textbf{9.6\,tok/s} & \textbf{77.1\,tok/s} & \textbf{$6.70\times$ (LC)} & \textbf{678.0\,MiB} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig8_subagent_router_scaling.png}
+  \caption{Experiment 8: 3-regime \texttt{SubAgentRouter} scaling across $B=1$--$8$ on quiet GPU (A), realistic heterogeneous MacJarvis pools with single-agent dirty RAM baselines from \texttt{llama.cpp}, MLX, and Ollama (B), and contended $33$\,W GPU scaling plotted directly against \texttt{llama.cpp 1.1.0} ($11.5$\,tok/s) and Ollama 0.40 ($18.8$\,tok/s) single-agent baselines (C).}
+  \label{fig:exp8}
+\end{figure}
+
+Running a second concurrent sub-agent alongside the 8K main agent is effectively free ($14.67$ vs.\ $14.85$\,ms, $2.02\times$ aggregate throughput). Scaling to \textbf{8 concurrent agents} (Main@8K + 7 Sub-Agents@2K) fits in \textbf{$678.3$\,MiB dirty RAM}---less than \texttt{llama.cpp} (\texttt{mmap}, \texttt{f16}, $867.9$\,MiB) and $6.3\times$ less than Ollama ($4{,}253.5$\,MiB) use for a \emph{single} agent---while reaching $290.6$\,tok/s quiet ($4.32\times$) and $77.1$\,tok/s under heavy $33$\,W GPU contention ($5.51\times$ vs.\ $B=1$, $6.70\times$ vs.\ \texttt{llama.cpp}, and $4.10\times$ vs.\ Ollama).
+
+\subsection{Experiment 9: Fixed-Budget Ring KV and Unified-Memory Data Movement}
+\label{sec:exp-ring-kv}
+
+Because \macjarvis{} runs continuously with multimodal screen sensing, we keep the $636$\,MiB \texttt{Qwen35VisionTower} resident in memory and pack the compact system prompt and tool schemas ($1{,}053$--$1{,}239$ sink tokens) inside a single pre-allocated fixed-capacity KV buffer (\texttt{8K}, \texttt{16K}, or \texttt{32K}). Rather than focusing on one-shot prefill, we evaluate continuous decode latency, peak process RAM (\texttt{ri\_phys\_footprint}), transient GPU allocation spikes, and cumulative unified-memory (\texttt{DRAM $\leftrightarrow$ GPU}) traffic across four methods using consistent short legend names throughout Figures~\ref{fig:exp9}--\ref{fig:exp10}:
+
+\begin{itemize}
+  \item \textbf{Dynamic Sink (BF16):} Baseline \texttt{SinkCache} paired with stock \texttt{mlx\_lm} attention (\texttt{mx.fast.scaled\_dot\_product\_attention}). Stores RoPE-rotated keys in BF16 and grows dynamically in $256$-token blocks; on every wrap eviction it copies, concatenates, and re-rotates the entire sliding window.
+  \item \textbf{Ring KV (BF16):} Pre-allocated fixed-budget \texttt{RingSinkCache} holding unrotated BF16 keys with $O(1)$ pointer eviction ($0$\,B copied) and a 3-stage slim-register fused Metal Ring FlashAttention pipeline (\texttt{core/harness/ring\_attention.py}): Stage~0 fuses \texttt{q\_norm}, query RoPE, \texttt{k\_norm}, and in-place ring write; Stage~1 executes compile-time fixed-budget FlashDecoding with branchless 3-segment ring traversal, zero-LUT angle-recurrence partial RoPE, and $B_c=4$ blocked online softmax across all $4$ GQA query heads per simdgroup; Stage~2 fuses split reduction with $\sigma(\text{gate})$ directly into the \texttt{o\_proj} input layout.
+  \item \textbf{Ring KV (Q8):} Identical pre-allocated ring and 3-stage fused Metal pipeline using symmetric group-64 8-bit KV quantization (\texttt{int8} + \texttt{bf16} scales, $1.94\times$ less KV RAM and DRAM traffic, coalesced 64-bit \texttt{uint2} loads), quantized in-place on write and dequantized in registers on read. Preserves \textbf{5/5 exact greedy token parity} with Dynamic Sink (BF16) at 16K context ($\cos = 0.99996$ per layer).
+  \item \textbf{Ring KV (Q4):} Identical pre-allocated ring and 3-stage fused Metal pipeline using affine group-64 4-bit KV quantization (\texttt{uint32}-packed nibbles + \texttt{bf16} scale/bias, $3.56\times$ less KV RAM and DRAM traffic, $\cos = 0.992$--$0.993$) for minimum RAM footprint and memory-bus load.
+\end{itemize}
+
+\paragraph{Isolated 8-layer attention ($N=20$ randomized interleaved trials).}
+To eliminate thermal and background drift, we shuffle the four methods in every trial across $N=20$ batched 8-layer trials at \texttt{8K}, \texttt{16K}, and \texttt{32K} (Table~\ref{tab:exp9-kernels}). \textbf{Ring KV (Q8)} significantly outperforms Dynamic Sink (BF16) at \texttt{8K} ($1.20\times$, $p=2.6\times 10^{-10}$) and \texttt{16K} ($1.19\times$, $p=7.1\times 10^{-17}$), while remaining within $6\%$ at \texttt{32K} where split-reduction scratch grows with $N_{\text{splits}}=256$. Figure~\ref{fig:exp9} plots continuous 768-token decode trajectories across wrap boundaries at all three budgets: Dynamic Sink (BF16) exhibits $37.3$--$157.6$\,ms eviction stalls and $+620$--$+1{,}393$\,MiB KV allocation spikes, whereas Ring KV (Q8/Q4) eliminates eviction copies entirely ($0.0$\,GB) and cuts cumulative KV DRAM traffic by $48.7\%$ (Q8) and $72.0\%$ (Q4).
+
+\begin{table}[H]
+\centering
+\caption{Experiment 9a: Isolated 8-layer full-attention decode block latency on Apple M4 Pro ($N=20$ randomized interleaved trials, mean $\pm$ 95\% Student-$t$ CI, paired two-sided $t$-test vs.\ Dynamic Sink (BF16)).}
+\label{tab:exp9-kernels}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{KV Budget} & \textbf{Dynamic Sink (BF16)} & \textbf{Ring KV (BF16)} & \textbf{Ring KV (Q8)} & \textbf{Ring KV (Q4)} \\
+\midrule
+8K ($8{,}192$) & $1.90 \pm 0.06$\,ms & $1.69 \pm 0.02$\,ms ($1.13\times$, $p{=}2.8\text{e-}7$) & \textbf{$1.59 \pm 0.03$\,ms} ($1.20\times$, $p{=}2.6\text{e-}10$) & $1.63 \pm 0.03$\,ms ($1.17\times$, $p{=}1.7\text{e-}7$) \\
+16K ($16{,}384$) & $3.77 \pm 0.04$\,ms & $3.34 \pm 0.04$\,ms ($1.13\times$, $p{=}1.7\text{e-}12$) & \textbf{$3.17 \pm 0.03$\,ms} ($1.19\times$, $p{=}7.1\text{e-}17$) & $3.36 \pm 0.06$\,ms ($1.12\times$, $p{=}2.2\text{e-}12$) \\
+32K ($32{,}768$) & $6.22 \pm 0.11$\,ms & $6.97 \pm 0.14$\,ms ($0.89\times$, $p{=}2.6\text{e-}8$) & $6.64 \pm 0.12$\,ms ($0.94\times$, $p{=}3.4\text{e-}5$) & $7.25 \pm 0.06$\,ms ($0.86\times$, $p{=}2.8\text{e-}13$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig9_fixed_kv_ring_trajectory.png}
+  \caption{Experiment 9a: Isolated 8-layer continuous decode trajectories ($768$ tokens; vertical dotted line marks wrap onset at token~128) across fixed \texttt{8K}~(a), \texttt{16K}~(b), and \texttt{32K}~(c) budgets on Apple M4 Pro. Top row: per-token attention and eviction latency, where Dynamic Sink (BF16) spikes to $37.3$, $122.7$, and $157.6$\,ms every $256$ tokens while all Ring KV variants remain flat ($2.8$--$7.5$\,ms max). Middle row: active and per-step peak KV RAM, showing $+620$, $+881$, and $+1{,}393$\,MiB eviction allocation spikes under Dynamic Sink (BF16) vs.\ flat pre-allocated Ring KV footprints. Bottom row: cumulative KV DRAM traffic over decoded tokens, reduced by $48.7\%$ under Ring KV (Q8) and $72.0\%$ under Ring KV (Q4) (saving $558$\,GB over $768$ tokens at \texttt{32K}).}
+  \label{fig:exp9}
+\end{figure}
+
+\paragraph{End-to-end multimodal \texttt{Qwen3.5-4B} + Vision ($R=5$ randomized interleaved rounds).}
+We next evaluate the full 4-bit \texttt{Qwen3.5-4B} model with the $636$\,MiB \texttt{Qwen35VisionTower} resident at \texttt{16K} context across $R=5$ randomized rounds (each method runs in a fresh isolated subprocess per round, ingesting one real screenshot and $16{,}239$ tokens before decoding $512$ continuous greedy tokens across two eviction cycles---$2{,}560$ tokens and $10$ evictions per method; Table~\ref{tab:exp9-e2e}, Figure~\ref{fig:exp10}). Total unified-memory traffic explicitly accounts for all three per-token transfers: $2{,}257.5$\,MiB of 4-bit LLM weights, $98.2$\,MiB of 24-layer Gated DeltaNet recurrent state read/write ($49.1$\,MiB state), and the 8-layer full-attention KV cache.
+
+\begin{table}[H]
+\centering
+\caption{Experiment 9b: End-to-end \texttt{Qwen3.5-4B-MLX-4bit} + Vision Tower ($+636$\,MiB resident) continuous decode at \texttt{16K} on Apple M4 Pro ($R=5$ randomized interleaved rounds, $512$ tokens/round across $2$ evictions; mean $\pm$ 95\% Student-$t$ CI, paired $p$-values vs.\ Dynamic Sink (BF16)).}
+\label{tab:exp9-e2e}
+\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Method} & \textbf{Avg Speed} & \textbf{Max Stall} & \textbf{Peak Process RAM} & \textbf{MLX Spike} & \textbf{KV DRAM (512t)} & \textbf{Total Bus Load} \\
+\midrule
+Dynamic Sink (BF16) & $60.7 \pm 0.9$\,tok/s & $41.1 \pm 18.3$\,ms & $4{,}480 \pm 110$\,MiB & $+485.8$\,MiB & $256.9$\,GB ($+2.9$ ev.) & $170.1 \pm 2.5$\,GB/s \\
+Ring KV (BF16) & $59.1 \pm 1.1$\,tok/s & $22.8 \pm 3.5$\,ms & $4{,}097 \pm 2$\,MiB & $+35.4$\,MiB & $255.5$\,GB ($0.0$ ev.) & $165.4 \pm 3.1$\,GB/s \\
+\textbf{Ring KV (Q8)} & \textbf{$60.0 \pm 0.5$\,tok/s} & \textbf{$21.7 \pm 4.6$\,ms} & \textbf{$3{,}805 \pm 124$\,MiB} & \textbf{$+35.4$\,MiB} & \textbf{$131.7$\,GB ($-48.7\%$)} & \textbf{$153.5 \pm 1.4$\,GB/s} \\
+Ring KV (Q4) & $58.6 \pm 0.7$\,tok/s & $23.3 \pm 4.9$\,ms & $3{,}699 \pm 118$\,MiB & $+46.5$\,MiB & $71.9$\,GB ($-72.0\%$) & $143.1 \pm 1.7$\,GB/s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig10_e2e_4b_vision_16k_trajectory.png}
+  \caption{Experiment 9b: End-to-end \texttt{Qwen3.5-4B} (4-bit) + Vision Tower ($+636$\,MiB resident) continuous decode at \texttt{16K} context averaged over $R=5$ randomized interleaved rounds (shaded bands show $\pm 1$\,SD; vertical dotted lines mark the two \texttt{16K} wrap boundaries). \textbf{(a)}~Per-token decode latency: Ring KV (Q8) matches Dynamic Sink (BF16) average throughput within $1.1\%$ ($60.0$ vs.\ $60.7$\,tok/s) while cutting worst-case eviction stalls by $1.89\times$ ($41.1 \rightarrow 21.7$\,ms, paired $p=0.019$). \textbf{(b)}~Total process footprint (\texttt{ri\_phys\_footprint}): Dynamic Sink (BF16) jumps permanently by $+215$\,MiB on the first eviction and spikes to $4{,}480$\,MiB, whereas all Ring KV modes remain flat ($+0.02$--$0.12$\,MiB decode variance), reducing peak RAM by $674$\,MiB for Q8 ($p=6.8\times 10^{-4}$) and $781$\,MiB for Q4 ($p=3.5\times 10^{-4}$). \textbf{(c)}~Per-token transient GPU allocation spike (\texttt{peak $-$ active}): reduced $13.7\times$ from $+485.8$\,MiB to $+35.4$\,MiB. \textbf{(d)}~Cumulative KV cache unified-memory traffic over $512$ decoded tokens: reduced by $48.7\%$ under Ring KV (Q8, $-125.2$\,GB, cutting total sustained bus load by $16.7$\,GB/s, $p=1.3\times 10^{-5}$) and $72.0\%$ under Ring KV (Q4, $-185.1$\,GB, $-27.1$\,GB/s, $p=6.5\times 10^{-7}$).}
+  \label{fig:exp10}
+\end{figure}
+
+Across all five rounds, \textbf{Ring KV (Q8)} preserves $5/5$ exact greedy token parity with Dynamic Sink (BF16), sustains $60.0 \pm 0.5$\,tok/s (within $1.1\%$ of baseline), cuts worst-case eviction latency by $1.89\times$ ($p=0.019$), lowers peak process RAM by $674 \pm 199$\,MiB ($p=6.8\times 10^{-4}$) with zero KV buffer growth during decode, cuts transient MLX allocation spikes by $13.7\times$, and reduces unified-memory bus pressure by $16.7 \pm 1.8$\,GB/s ($p=1.3\times 10^{-5}$).
+
+\subsection{Experiment 10: BF16 Architectural Ablation and External Serving Baselines}
+\label{sec:exp-6way-bf16}
+
+Treating KV quantization (Q8/Q4) as an orthogonal precision knob, we hold KV precision fixed at BF16/FP16 (text-only parity across all engines) and perform an incremental 6-way ablation comparing our MLX stack against strong production local runtimes (\texttt{Ollama} and \texttt{llama.cpp}) on \texttt{Qwen3.5-4B} across a shared $16{,}192$-token prompt followed by $512$ continuous greedy decoded tokens crossing the $16{,}384$ and $16{,}640$ boundaries ($N=3$ quiet-GPU $<2$\,W isolated replicates per method; Table~\ref{tab:exp10-6way}, Figure~\ref{fig:exp10-6way}):
+
+\begin{itemize}
+  \item \textbf{Ollama:} \texttt{ollama 0.40.19} serving \texttt{qwen3.5:4b} (\texttt{OLLAMA\_FLASH\_ATTENTION=1}, \texttt{f16} KV, \texttt{num\_ctx=17408}).
+  \item \textbf{llama.cpp:} \texttt{llama-server 1.1.0} serving \texttt{Qwen3.5-4B-Q4\_K\_M.gguf} (\texttt{-ngl 99 -fa on -ctk f16 -ctv f16 -c 17408}, \texttt{mmap} weights). Notably, on hybrid DeltaNet+Attention \texttt{Qwen3.5-4B}, \texttt{llama-server} logs \texttt{KV cache shifting is not supported for this context} and hard-truncates at \texttt{n\_ctx}; neither \texttt{llama.cpp} nor \texttt{Ollama} can stream indefinitely within a bounded 16K budget.
+  \item \textbf{No StreamingLLM:} Stock \texttt{mlx\_lm} \texttt{KVCache} with unbounded growing BF16 storage and no eviction.
+  \item \textbf{Dynamic Sink:} StreamingLLM \texttt{SinkCache} (dynamic $256$-token chunks, copy and re-RoPE on eviction) with stock \texttt{mlx\_lm} attention.
+  \item \textbf{Ring KV (MLX):} StreamingLLM with pre-allocated $16{,}384$-slot \texttt{RingSinkCache} ($O(1)$ eviction) using pure stock MLX operations (\texttt{export\_logical} + \texttt{rope} + \texttt{fast.sdpa}, \emph{no} custom Metal kernels).
+  \item \textbf{Ring KV + Metal:} StreamingLLM with pre-allocated \texttt{RingSinkCache} and our 3-stage custom fused Metal Ring FlashAttention pipeline.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Experiment 10: 6-way BF16/FP16 architectural ablation and external serving baselines on \texttt{Qwen3.5-4B} (text-only, $16{,}192$-token prompt + $512$ continuous tokens, $N=3$ quiet-GPU replicates, mean $\pm$ 95\% Student-$t$ CI).}
+\label{tab:exp10-6way}
+\small
+\begin{tabular}{@{}lrrrrrc@{}}
+\toprule
+\textbf{Method} & \textbf{Avg Speed} & \textbf{Median} & \textbf{Max Stall} & \textbf{Peak Dirty RAM} & \textbf{MLX Spike} & \textbf{16K Infinite?} \\
+\midrule
+Ollama (\texttt{f16}, 17K) & $52.4 \pm 1.0$\,tok/s & $18.91$\,ms & $33.8 \pm 16.4$\,ms & $5{,}195 \pm 94$\,MiB & --- & No \\
+llama.cpp (\texttt{mmap}, \texttt{f16}, 17K) & $50.4 \pm 2.5$\,tok/s & $19.66$\,ms & $23.4 \pm 4.6$\,ms & $958 \pm 32$\,MiB\textsuperscript{\dag} & --- & No \\
+No StreamingLLM & $60.0 \pm 3.2$\,tok/s & $16.43$\,ms & $24.8 \pm 1.4$\,ms & $3{,}823 \pm 90$\,MiB & $+288.1$\,MiB & No \\
+Dynamic Sink & $60.0 \pm 1.1$\,tok/s & $16.35$\,ms & $73.4 \pm 80.2$\,ms & $3{,}904 \pm 37$\,MiB & $+487.0$\,MiB & Yes \\
+Ring KV (MLX) & $43.6 \pm 1.4$\,tok/s & $22.62$\,ms & $32.9 \pm 17.1$\,ms & $3{,}858 \pm 126$\,MiB & $+282.7$\,MiB & Yes \\
+\textbf{Ring KV + Metal} & \textbf{$59.6 \pm 4.5$\,tok/s} & \textbf{$16.52$\,ms} & \textbf{$24.8 \pm 13.3$\,ms} & \textbf{$3{,}434 \pm 272$\,MiB} & \textbf{$+35.4$\,MiB} & \textbf{Yes} \\
+\bottomrule
+\multicolumn{7}{@{}l}{\footnotesize \textsuperscript{\dag}\texttt{llama.cpp} \texttt{mmap}s its $2.5$\,GiB GGUF weights as clean file-backed pages ($3{,}469$\,MiB peak resident RSS); MLX/Ollama hold weights in dirty GPU buffers.}
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig11_6way_bf16_16k.png}
+  \caption{Experiment 10: 6-way BF16/FP16 ablation and external runtime comparison on \texttt{Qwen3.5-4B} (text-only, $16{,}192$-token context + $512$ decoded tokens; $N=3$ quiet-GPU replicates, shaded bands show $\pm 1$\,SD; vertical dotted lines mark $16{,}384$ and $16{,}640$). \textbf{(a)}~Per-token decode latency: Ring KV + Metal matches Dynamic Sink and No StreamingLLM steady speed ($\approx 16.5$\,ms) while eliminating Dynamic Sink's $37$--$99$\,ms eviction spikes, outperforming Ollama ($18.9$\,ms), llama.cpp ($19.7$\,ms), and Ring KV (MLX) ($22.6$\,ms). \textbf{(b)}~OS dirty memory footprint (\texttt{ri\_phys\_footprint}): Ring KV + Metal stays dead flat at $3{,}434$\,MiB, saving $1{,}761$\,MiB vs.\ Ollama ($p=4.3\times 10^{-4}$), $470$\,MiB vs.\ Dynamic Sink ($p=0.016$), and $424$\,MiB vs.\ Ring KV (MLX) ($p=0.011$); llama.cpp's $958$\,MiB dirty line reflects clean \texttt{mmap} weight paging ($3{,}469$\,MiB RSS) without infinite KV shifting. \textbf{(c)}~Per-token transient GPU allocation spike across the four MLX variants: Ring KV (MLX) incurs $+283$\,MiB on every token, Dynamic Sink spikes to $+487$\,MiB on wraps, and No StreamingLLM spikes $+288$\,MiB on each $256$-token growth, whereas Ring KV + Metal stays flat at $+35.4$\,MiB ($13.8\times$ smaller). \textbf{(d)}~Average decode speed (solid) vs.\ worst-case stall floor (hatched, $95\%$ CI).}
+  \label{fig:exp10-6way}
+\end{figure}
+
+This ablation isolates the exact contribution of each layer: (1)~without StreamingLLM (\textbf{No StreamingLLM}, \textbf{Ollama}, \textbf{llama.cpp}), either memory grows without bound or the engine hard-stops at \texttt{n\_ctx}; (2)~adding \textbf{Dynamic Sink} bounds context at 16K but injects $3.0\times$ larger worst-case stalls ($73.4$\,ms) and $+487$\,MiB eviction spikes; (3)~replacing dynamic eviction with a pre-allocated ring alone (\textbf{Ring KV (MLX)}) removes periodic stalls but collapses decode throughput to $43.6$\,tok/s ($1.37\times$ slower, $p=2.1\times 10^{-3}$) because stock MLX must materialize and re-rotate the ring on every token; and (4)~adding our custom fused Metal kernels (\textbf{Ring KV + Metal}) restores full $59.6$\,tok/s speed---beating \textbf{Ollama} by $1.14\times$ ($p=0.017$) with $1.76$\,GiB less dirty RAM and beating \textbf{llama.cpp} by $1.18\times$ ($p=3.8\times 10^{-3}$)---while sustaining infinite bounded 16K streaming with dead-flat RAM and $13.8\times$ smaller transient spikes.
+
+
