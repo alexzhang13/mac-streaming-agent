@@ -30,4 +30,7 @@ cp "${REPO_ROOT}/experiments/benchmarks/results/e2e_4b_16k_stat/e2e_4b_16k_stat_
 # 6-way BF16 ablation + Ollama/llama.cpp baselines (Exp 10)
 cp "${REPO_ROOT}/experiments/benchmarks/results/bench_6way_bf16_16k/fig_6way_bf16_16k.png" "${FIG_DIR}/fig11_6way_bf16_16k.png"
 
+# Long-horizon 60K multi-turn trajectory (Exp 11)
+cp "${REPO_ROOT}/experiments/benchmarks/results/bench_60k_multiturn/fig_60k_multiturn.png" "${FIG_DIR}/fig12_60k_multiturn.png"
+
 echo "Synced $(ls -1 "${FIG_DIR}"/*.png | wc -l | tr -d ' ') figures into ${FIG_DIR}"

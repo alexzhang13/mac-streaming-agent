@@ -601,289 +601,90 @@ def ring_flash_decode(
 
 
 # ==============================================================================
-# Fused Ring-FA v3 (Slim-Register M4 Decode Pipeline):
-#   Stage 0 (ring_prep_write): 1 tiny 16-SG dispatch fusing q_norm + RoPE(q) +
-#           k_norm + in-place ring_write_{bf16,q8,q4} directly from raw Q_proj/K_raw/V_raw.
-#   Stage 1 (ultra-slim Pass 1): minimal register footprint for maximum M4 GPU occupancy,
-#           coalesced 64-bit uint2 Q8 loads + deferred scalar ks/vs multiplies.
-#   Stage 2 (fused Pass 2 gated): split reduction + * sigmoid(gate) -> flat (1, 1, 4096).
-# Collapses 12 per-layer ops (96/tok) into 3 slim Metal dispatches, 0 copies, 0 register spill.
+# Fused Ring-FA v4 (2-Stage Cooperative 4-SG/TG M4 Decode Pipeline):
+#   Stage 1 (p1_v4): 4 simdgroups per threadgroup (1 Q-head/SG -> ~32 regs/thread)
+#     - Eliminates Stage 0 (k_prep) and Q_scaled scratch buffer completely!
+#     - All splits scan [0 .. length - 1) with zero race on wpos; split_id == N_SPLITS - 1
+#       computes k_norm(K_raw), writes K_ring[wpos]/V_ring[wpos] in-place, and attends
+#       to token (length - 1) directly from registers.
+#     - Cooperative 4-SG loading into separate 2 KiB sm_k[4,256] + 2 KiB sm_v[4,256]
+#       (4x fewer global loads & RoPE ops per SG, 128-bit uint4 BF16 / 64-bit uint2 Q8 loads).
+#     - Vectorized 4-wide float4 butterfly reduction + vectorized 4-wide metal::fast::exp2.
+#     - Overflow-proof float32 internal accumulation -> normalized fp16 partial_o (2x less scratch).
+#   Stage 2 (p2_v4_coop): 4-SG cooperative parallel split reduction + * sigmoid(gate).
+#   Adaptive split count: ns=32 for length <= 4096, ns=64 for length > 4096.
+# Collapses 12 per-layer ops (96/tok) into 2 Metal dispatches (16/tok), 0 copies, ~94% M4 DRAM ceiling!
 # ==============================================================================
 
 FUSED_V3_BUDGET_SPLITS: dict[int, int] = {
     8192: 64,
     16384: 64,
-    32768: 256,
+    32768: 64,
 }
 
 
-def _make_seg_helper_v3(kv_mode: KVMode, budget: int, n_splits: int) -> str:
+def _v4_kv_snippets(kv_mode: KVMode, budget: int):
+    """Return KV-mode Metal code fragments for 2-Stage Cooperative Ring-FA v4."""
     if kv_mode == "bf16":
-        kv_params = "const device bfloat16_t* K_head, const device bfloat16_t* V_head"
-        k_body = """
-                const device bfloat16_t* kp = K_head + size_t(phys) * 256;
-                float4 k0 = float4(*(const device bfloat4*)(kp));
-                float4 k1 = float4(*(const device bfloat4*)(kp + 4));
-                float4 kp0 = simd_shuffle_xor(k0, 4);
-                float4 kp1 = simd_shuffle_xor(k1, 4);
-                if (is_rot) {
-                    if (!is_hi_rot) {
-                        k0 = fma(k0, c0, -kp0 * s0_r);
-                        k1 = fma(k1, c1, -kp1 * s1_r);
-                    } else {
-                        k0 = fma(k0, c0,  kp0 * s0_r);
-                        k1 = fma(k1, c1,  kp1 * s1_r);
-                    }
-                    float4 nc0 = fma(c0, cs0, -s0_r * ss0); s0_r = fma(s0_r, cs0, c0 * ss0); c0 = nc0;
-                    float4 nc1 = fma(c1, cs1, -s1_r * ss1); s1_r = fma(s1_r, cs1, c1 * ss1); c1 = nc1;
-                }
-                half4 hk0 = half4(k0), hk1 = half4(k1);
-                half4 p0 = fma(q0a, hk0, q0b * hk1);
-                half4 p1 = fma(q1a, hk0, q1b * hk1);
-                half4 p2 = fma(q2a, hk0, q2b * hk1);
-                half4 p3 = fma(q3a, hk0, q3b * hk1);
-                float sc0 = simd_sum(float((p0.x + p0.y) + (p0.z + p0.w)));
-                float sc1 = simd_sum(float((p1.x + p1.y) + (p1.z + p1.w)));
-                float sc2 = simd_sum(float((p2.x + p2.y) + (p2.z + p2.w)));
-                float sc3 = simd_sum(float((p3.x + p3.y) + (p3.z + p3.w)));"""
-        v_accum_blk = """
-                const device bfloat16_t* vp = V_head + size_t(phys) * 256;
-                float4 v0 = float4(*(const device bfloat4*)(vp));
-                float4 v1 = float4(*(const device bfloat4*)(vp + 4));
-                float w0 = metal::exp2(s0[u] - m0); l0 += w0; o0a = fma(v0, w0, o0a); o0b = fma(v1, w0, o0b);
-                float w1 = metal::exp2(s1[u] - m1); l1 += w1; o1a = fma(v0, w1, o1a); o1b = fma(v1, w1, o1b);
-                float w2 = metal::exp2(s2[u] - m2); l2 += w2; o2a = fma(v0, w2, o2a); o2b = fma(v1, w2, o2b);
-                float w3 = metal::exp2(s3[u] - m3); l3 += w3; o3a = fma(v0, w3, o3a); o3b = fma(v1, w3, o3b);"""
-        v_load_tail = """
-            const device bfloat16_t* vp = V_head + size_t(phys) * 256;
-            float4 v0 = float4(*(const device bfloat4*)(vp));
-            float4 v1 = float4(*(const device bfloat4*)(vp + 4));"""
-    elif kv_mode == "q8":
-        kv_params = (
-            "const device int8_t* K_head, const device bfloat16_t* Ks_head, "
-            "const device int8_t* V_head, const device bfloat16_t* Vs_head"
-        )
-        # 64-bit coalesced uint2 loads + eager scale (verified fastest in 20-trial interleaved M4 Pro ablation)
-        k_body = """
-                uint2 rk = *(const device uint2*)(K_head + size_t(phys) * 256);
-                float ks = static_cast<float>(Ks_head[size_t(phys) * 4]);
-                float4 k0 = float4(as_type<char4>(rk.x)) * ks;
-                float4 k1 = float4(as_type<char4>(rk.y)) * ks;
-                float4 kp0 = simd_shuffle_xor(k0, 4);
-                float4 kp1 = simd_shuffle_xor(k1, 4);
-                if (is_rot) {
-                    if (!is_hi_rot) {
-                        k0 = fma(k0, c0, -kp0 * s0_r);
-                        k1 = fma(k1, c1, -kp1 * s1_r);
-                    } else {
-                        k0 = fma(k0, c0,  kp0 * s0_r);
-                        k1 = fma(k1, c1,  kp1 * s1_r);
-                    }
-                    float4 nc0 = fma(c0, cs0, -s0_r * ss0); s0_r = fma(s0_r, cs0, c0 * ss0); c0 = nc0;
-                    float4 nc1 = fma(c1, cs1, -s1_r * ss1); s1_r = fma(s1_r, cs1, c1 * ss1); c1 = nc1;
-                }
-                half4 hk0 = half4(k0), hk1 = half4(k1);
-                half4 p0 = fma(q0a, hk0, q0b * hk1);
-                half4 p1 = fma(q1a, hk0, q1b * hk1);
-                half4 p2 = fma(q2a, hk0, q2b * hk1);
-                half4 p3 = fma(q3a, hk0, q3b * hk1);
-                float sc0 = simd_sum(float((p0.x + p0.y) + (p0.z + p0.w)));
-                float sc1 = simd_sum(float((p1.x + p1.y) + (p1.z + p1.w)));
-                float sc2 = simd_sum(float((p2.x + p2.y) + (p2.z + p2.w)));
-                float sc3 = simd_sum(float((p3.x + p3.y) + (p3.z + p3.w)));"""
-        v_accum_blk = """
-                uint2 rv = *(const device uint2*)(V_head + size_t(phys) * 256);
-                float vs = static_cast<float>(Vs_head[size_t(phys) * 4]);
-                float4 v0 = float4(as_type<char4>(rv.x)) * vs;
-                float4 v1 = float4(as_type<char4>(rv.y)) * vs;
-                float w0 = metal::exp2(s0[u] - m0); l0 += w0; o0a = fma(v0, w0, o0a); o0b = fma(v1, w0, o0b);
-                float w1 = metal::exp2(s1[u] - m1); l1 += w1; o1a = fma(v0, w1, o1a); o1b = fma(v1, w1, o1b);
-                float w2 = metal::exp2(s2[u] - m2); l2 += w2; o2a = fma(v0, w2, o2a); o2b = fma(v1, w2, o2b);
-                float w3 = metal::exp2(s3[u] - m3); l3 += w3; o3a = fma(v0, w3, o3a); o3b = fma(v1, w3, o3b);"""
-        v_load_tail = """
-            uint2 rv = *(const device uint2*)(V_head + size_t(phys) * 256);
-            float vs = static_cast<float>(Vs_head[size_t(phys) * 4]);
-            float4 v0 = float4(as_type<char4>(rv.x)) * vs;
-            float4 v1 = float4(as_type<char4>(rv.y)) * vs;"""
-    elif kv_mode == "q4":
-        kv_params = (
-            "const device uint32_t* K_head, const device bfloat16_t* Ks_head, const device bfloat16_t* Kb_head, "
-            "const device uint32_t* V_head, const device bfloat16_t* Vs_head, const device bfloat16_t* Vb_head"
-        )
-        k_body = """
-                uint32_t kw = K_head[size_t(phys) * 32];
-                float ks = static_cast<float>(Ks_head[size_t(phys) * 4]);
-                float kb = static_cast<float>(Kb_head[size_t(phys) * 4]);
-                float4 k0 = fma(float4(float(kw & 0xFu), float((kw >> 4) & 0xFu), float((kw >> 8) & 0xFu), float((kw >> 12) & 0xFu)), ks, kb);
-                float4 k1 = fma(float4(float((kw >> 16) & 0xFu), float((kw >> 20) & 0xFu), float((kw >> 24) & 0xFu), float((kw >> 28) & 0xFu)), ks, kb);
-                float4 kp0 = simd_shuffle_xor(k0, 4);
-                float4 kp1 = simd_shuffle_xor(k1, 4);
-                if (is_rot) {
-                    if (!is_hi_rot) {
-                        k0 = fma(k0, c0, -kp0 * s0_r);
-                        k1 = fma(k1, c1, -kp1 * s1_r);
-                    } else {
-                        k0 = fma(k0, c0,  kp0 * s0_r);
-                        k1 = fma(k1, c1,  kp1 * s1_r);
-                    }
-                    float4 nc0 = fma(c0, cs0, -s0_r * ss0); s0_r = fma(s0_r, cs0, c0 * ss0); c0 = nc0;
-                    float4 nc1 = fma(c1, cs1, -s1_r * ss1); s1_r = fma(s1_r, cs1, c1 * ss1); c1 = nc1;
-                }
-                half4 hk0 = half4(k0), hk1 = half4(k1);
-                half4 p0 = fma(q0a, hk0, q0b * hk1);
-                half4 p1 = fma(q1a, hk0, q1b * hk1);
-                half4 p2 = fma(q2a, hk0, q2b * hk1);
-                half4 p3 = fma(q3a, hk0, q3b * hk1);
-                float sc0 = simd_sum(float((p0.x + p0.y) + (p0.z + p0.w)));
-                float sc1 = simd_sum(float((p1.x + p1.y) + (p1.z + p1.w)));
-                float sc2 = simd_sum(float((p2.x + p2.y) + (p2.z + p2.w)));
-                float sc3 = simd_sum(float((p3.x + p3.y) + (p3.z + p3.w)));"""
-        v_accum_blk = """
-                uint32_t vw = V_head[size_t(phys) * 32];
-                float vs = static_cast<float>(Vs_head[size_t(phys) * 4]);
-                float vb = static_cast<float>(Vb_head[size_t(phys) * 4]);
-                float4 v0 = fma(float4(float(vw & 0xFu), float((vw >> 4) & 0xFu), float((vw >> 8) & 0xFu), float((vw >> 12) & 0xFu)), vs, vb);
-                float4 v1 = fma(float4(float((vw >> 16) & 0xFu), float((vw >> 20) & 0xFu), float((vw >> 24) & 0xFu), float((vw >> 28) & 0xFu)), vs, vb);
-                float w0 = metal::exp2(s0[u] - m0); l0 += w0; o0a = fma(v0, w0, o0a); o0b = fma(v1, w0, o0b);
-                float w1 = metal::exp2(s1[u] - m1); l1 += w1; o1a = fma(v0, w1, o1a); o1b = fma(v1, w1, o1b);
-                float w2 = metal::exp2(s2[u] - m2); l2 += w2; o2a = fma(v0, w2, o2a); o2b = fma(v1, w2, o2b);
-                float w3 = metal::exp2(s3[u] - m3); l3 += w3; o3a = fma(v0, w3, o3a); o3b = fma(v1, w3, o3b);"""
-        v_load_tail = """
-            uint32_t vw = V_head[size_t(phys) * 32];
-            float vs = static_cast<float>(Vs_head[size_t(phys) * 4]);
-            float vb = static_cast<float>(Vb_head[size_t(phys) * 4]);
-            float4 v0 = fma(float4(float(vw & 0xFu), float((vw >> 4) & 0xFu), float((vw >> 8) & 0xFu), float((vw >> 12) & 0xFu)), vs, vb);
-            float4 v1 = fma(float4(float((vw >> 16) & 0xFu), float((vw >> 20) & 0xFu), float((vw >> 24) & 0xFu), float((vw >> 28) & 0xFu)), vs, vb);"""
-    else:
-        raise ValueError(f"Unsupported kv_mode={kv_mode!r}")
-
-    return f"""
-static inline void run_ring_seg_v3_{kv_mode}_b{budget}_s{n_splits}(
-    int p_start, int count, int phys_start,
-    bool is_rot, bool is_hi_rot,
-    float4 f0, float4 f1, float4 cs0, float4 cs1, float4 ss0, float4 ss1,
-    {kv_params},
-    half4 q0a, half4 q0b, half4 q1a, half4 q1b,
-    half4 q2a, half4 q2b, half4 q3a, half4 q3b,
-    thread float& m0, thread float& l0, thread float4& o0a, thread float4& o0b,
-    thread float& m1, thread float& l1, thread float4& o1a, thread float4& o1b,
-    thread float& m2, thread float& l2, thread float4& o2a, thread float4& o2b,
-    thread float& m3, thread float& l3, thread float4& o3a, thread float4& o3b
-) {{
-    if (count <= 0) return;
-
-    for (int blk = 0; blk < count; blk += 64) {{
-        int blk_n = min(64, count - blk);
-        float4 c0 = float4(1.0f), s0_r = float4(0.0f);
-        float4 c1 = float4(1.0f), s1_r = float4(0.0f);
-        if (is_rot) {{
-            float fp = float(p_start + blk);
-            c0 = metal::cos(fp * f0); s0_r = metal::sin(fp * f0);
-            c1 = metal::cos(fp * f1); s1_r = metal::sin(fp * f1);
-        }}
-
-        int blk_n4 = blk_n & ~3;
-        for (int i = 0; i < blk_n4; i += 4) {{
-            float s0[4], s1[4], s2[4], s3[4];
-            int base_phys = phys_start + blk + i;
-            #pragma unroll
-            for (int u = 0; u < 4; ++u) {{
-                int phys = base_phys + u;
-                {k_body}
-                s0[u] = sc0; s1[u] = sc1; s2[u] = sc2; s3[u] = sc3;
-            }}
-            float bm0 = max(max(s0[0], s0[1]), max(s0[2], s0[3]));
-            float bm1 = max(max(s1[0], s1[1]), max(s1[2], s1[3]));
-            float bm2 = max(max(s2[0], s2[1]), max(s2[2], s2[3]));
-            float bm3 = max(max(s3[0], s3[1]), max(s3[2], s3[3]));
-            if (bm0 > m0) {{ float a = (m0 == -INFINITY) ? 0.0f : metal::exp2(m0 - bm0); l0 *= a; o0a *= a; o0b *= a; m0 = bm0; }}
-            if (bm1 > m1) {{ float a = (m1 == -INFINITY) ? 0.0f : metal::exp2(m1 - bm1); l1 *= a; o1a *= a; o1b *= a; m1 = bm1; }}
-            if (bm2 > m2) {{ float a = (m2 == -INFINITY) ? 0.0f : metal::exp2(m2 - bm2); l2 *= a; o2a *= a; o2b *= a; m2 = bm2; }}
-            if (bm3 > m3) {{ float a = (m3 == -INFINITY) ? 0.0f : metal::exp2(m3 - bm3); l3 *= a; o3a *= a; o3b *= a; m3 = bm3; }}
-            #pragma unroll
-            for (int u = 0; u < 4; ++u) {{
-                int phys = base_phys + u;
-                {v_accum_blk}
-            }}
-        }}
-        for (int i = blk_n4; i < blk_n; ++i) {{
-            int phys = phys_start + blk + i;
-            {k_body}
-            {v_load_tail}
-            if (sc0 > m0) {{ float a = (m0 == -INFINITY) ? 0.0f : metal::exp2(m0 - sc0); l0 = fma(l0, a, 1.0f); o0a = fma(o0a, a, v0); o0b = fma(o0b, a, v1); m0 = sc0; }}
-            else          {{ float w = metal::exp2(sc0 - m0); l0 += w; o0a = fma(v0, w, o0a); o0b = fma(v1, w, o0b); }}
-            if (sc1 > m1) {{ float a = (m1 == -INFINITY) ? 0.0f : metal::exp2(m1 - sc1); l1 = fma(l1, a, 1.0f); o1a = fma(o1a, a, v0); o1b = fma(o1b, a, v1); m1 = sc1; }}
-            else          {{ float w = metal::exp2(sc1 - m1); l1 += w; o1a = fma(v0, w, o1a); o1b = fma(v1, w, o1b); }}
-            if (sc2 > m2) {{ float a = (m2 == -INFINITY) ? 0.0f : metal::exp2(m2 - sc2); l2 = fma(l2, a, 1.0f); o2a = fma(o2a, a, v0); o2b = fma(o2b, a, v1); m2 = sc2; }}
-            else          {{ float w = metal::exp2(sc2 - m2); l2 += w; o2a = fma(v0, w, o2a); o2b = fma(v1, w, o2b); }}
-            if (sc3 > m3) {{ float a = (m3 == -INFINITY) ? 0.0f : metal::exp2(m3 - sc3); l3 = fma(l3, a, 1.0f); o3a = fma(o3a, a, v0); o3b = fma(o3b, a, v1); m3 = sc3; }}
-            else          {{ float w = metal::exp2(sc3 - m3); l3 += w; o3a = fma(v0, w, o3a); o3b = fma(v1, w, o3b); }}
-        }}
-    }}
-}}
-"""
-
-
-@lru_cache(maxsize=32)
-def get_ring_fused_decode_kernels(kv_mode: KVMode, budget: int, n_splits: int | None = None):
-    """Compile and cache Slim-Register Fused Ring-FA v3 (prep_write, p1_slim, p2_gated, n_splits)."""
-    if budget not in FUSED_V3_BUDGET_SPLITS:
-        raise ValueError(f"Budget {budget} not in specialized budgets {tuple(FUSED_V3_BUDGET_SPLITS)}")
-    ns = FUSED_V3_BUDGET_SPLITS[budget] if n_splits is None else int(n_splits)
-    header = _make_seg_helper_v3(kv_mode, budget, ns)
-
-    if kv_mode == "bf16":
-        prep_inputs = ["Q_proj", "K_raw", "V_raw", "QW", "KW", "K_ring", "V_ring", "rope_const", "params", "scale_eps"]
+        kv_only = ["K_ring", "V_ring"]
         prep_write = f"""
-        constexpr size_t HEAD_STRIDE = size_t({budget}) * 256;
-        device bfloat16_t* kd = const_cast<device bfloat16_t*>(K_ring) + size_t(kv_h) * HEAD_STRIDE + size_t(wpos) * 256 + base_d;
-        device bfloat16_t* vd = const_cast<device bfloat16_t*>(V_ring) + size_t(kv_h) * HEAD_STRIDE + size_t(wpos) * 256 + base_d;
-        *(device bfloat4*)(kd)     = k_bf0;
-        *(device bfloat4*)(kd + 4) = k_bf1;
-        *(device bfloat4*)(vd)     = v_bf0;
-        *(device bfloat4*)(vd + 4) = v_bf1;"""
-        p1_inputs = ["Q_scaled", "K_ring", "V_ring", "rope_const", "params"]
+            constexpr size_t HEAD_STRIDE = size_t({budget}) * 256;
+            device bfloat16_t* kd = const_cast<device bfloat16_t*>(K_ring) + size_t(kv_h) * HEAD_STRIDE + size_t(wpos) * 256 + base_d;
+            device bfloat16_t* vd = const_cast<device bfloat16_t*>(V_ring) + size_t(kv_h) * HEAD_STRIDE + size_t(wpos) * 256 + base_d;
+            *(device bfloat4*)(kd)     = k_bf0;
+            *(device bfloat4*)(kd + 4) = k_bf1;
+            *(device bfloat4*)(vd)     = v_bf0;
+            *(device bfloat4*)(vd + 4) = v_bf1;"""
+        kv_params = "const device bfloat16_t* K_head, const device bfloat16_t* V_head"
         kv_setup = f"""
     constexpr size_t HEAD_STRIDE = size_t({budget}) * 256;
     const device bfloat16_t* K_head = K_ring + size_t(kv_h) * HEAD_STRIDE + base_d;
     const device bfloat16_t* V_head = V_ring + size_t(kv_h) * HEAD_STRIDE + base_d;"""
         kv_call = "K_head, V_head"
+        k_load = """
+                uint4 raw_k = *(const device uint4*)(K_head + size_t(phys) * 256);
+                half4 hk0 = half4(as_type<bfloat4>(raw_k.xy));
+                half4 hk1 = half4(as_type<bfloat4>(raw_k.zw));"""
+        v_load = """
+                uint4 raw_v = *(const device uint4*)(V_head + size_t(phys) * 256);
+                half4 hv0 = half4(as_type<bfloat4>(raw_v.xy));
+                half4 hv1 = half4(as_type<bfloat4>(raw_v.zw));"""
+        v_sm = ""
     elif kv_mode == "q8":
-        prep_inputs = ["Q_proj", "K_raw", "V_raw", "QW", "KW", "K_q", "K_s", "V_q", "V_s", "rope_const", "params", "scale_eps"]
+        kv_only = ["K_q", "K_s", "V_q", "V_s"]
         prep_write = f"""
-        uint grp = lane >> 3;
-        constexpr size_t Q_STRIDE = size_t({budget}) * 256;
-        constexpr size_t S_STRIDE = size_t({budget}) * 4;
-        float4 kf0 = float4(k_bf0), kf1 = float4(k_bf1);
-        float kmax = max(max(max(abs(kf0.x), abs(kf0.y)), max(abs(kf0.z), abs(kf0.w))),
-                         max(max(abs(kf1.x), abs(kf1.y)), max(abs(kf1.z), abs(kf1.w))));
-        kmax = max(kmax, simd_shuffle_xor(kmax, 1));
-        kmax = max(kmax, simd_shuffle_xor(kmax, 2));
-        kmax = max(kmax, simd_shuffle_xor(kmax, 4));
-        float ksc = max(kmax / 127.0f, 1e-8f);
-        float kinv = 1.0f / ksc;
-        char4 kq0 = char4(clamp(rint(kf0 * kinv), -127.0f, 127.0f));
-        char4 kq1 = char4(clamp(rint(kf1 * kinv), -127.0f, 127.0f));
-        device int8_t* kd = const_cast<device int8_t*>(K_q) + size_t(kv_h) * Q_STRIDE + size_t(wpos) * 256 + base_d;
-        *(device char4*)(kd)     = kq0;
-        *(device char4*)(kd + 4) = kq1;
-        if ((lane & 7) == 0) const_cast<device bfloat16_t*>(K_s)[size_t(kv_h) * S_STRIDE + size_t(wpos) * 4 + grp] = bfloat16_t(ksc);
+            uint grp = lane >> 3;
+            constexpr size_t Q_STRIDE = size_t({budget}) * 256;
+            constexpr size_t S_STRIDE = size_t({budget}) * 4;
+            float4 kf0 = float4(k_bf0), kf1 = float4(k_bf1);
+            float kmax = max(max(max(abs(kf0.x), abs(kf0.y)), max(abs(kf0.z), abs(kf0.w))),
+                             max(max(abs(kf1.x), abs(kf1.y)), max(abs(kf1.z), abs(kf1.w))));
+            kmax = max(kmax, simd_shuffle_xor(kmax, 1));
+            kmax = max(kmax, simd_shuffle_xor(kmax, 2));
+            kmax = max(kmax, simd_shuffle_xor(kmax, 4));
+            float ksc = max(kmax / 127.0f, 1e-8f);
+            float kinv = 1.0f / ksc;
+            device int8_t* kd = const_cast<device int8_t*>(K_q) + size_t(kv_h) * Q_STRIDE + size_t(wpos) * 256 + base_d;
+            *(device char4*)(kd)     = char4(clamp(rint(kf0 * kinv), -127.0f, 127.0f));
+            *(device char4*)(kd + 4) = char4(clamp(rint(kf1 * kinv), -127.0f, 127.0f));
+            if ((lane & 7) == 0) const_cast<device bfloat16_t*>(K_s)[size_t(kv_h) * S_STRIDE + size_t(wpos) * 4 + grp] = bfloat16_t(ksc);
 
-        float4 vf0 = float4(v_bf0), vf1 = float4(v_bf1);
-        float vmax = max(max(max(abs(vf0.x), abs(vf0.y)), max(abs(vf0.z), abs(vf0.w))),
-                         max(max(abs(vf1.x), abs(vf1.y)), max(abs(vf1.z), abs(vf1.w))));
-        vmax = max(vmax, simd_shuffle_xor(vmax, 1));
-        vmax = max(vmax, simd_shuffle_xor(vmax, 2));
-        vmax = max(vmax, simd_shuffle_xor(vmax, 4));
-        float vsc = max(vmax / 127.0f, 1e-8f);
-        float vinv = 1.0f / vsc;
-        char4 vq0 = char4(clamp(rint(vf0 * vinv), -127.0f, 127.0f));
-        char4 vq1 = char4(clamp(rint(vf1 * vinv), -127.0f, 127.0f));
-        device int8_t* vd = const_cast<device int8_t*>(V_q) + size_t(kv_h) * Q_STRIDE + size_t(wpos) * 256 + base_d;
-        *(device char4*)(vd)     = vq0;
-        *(device char4*)(vd + 4) = vq1;
-        if ((lane & 7) == 0) const_cast<device bfloat16_t*>(V_s)[size_t(kv_h) * S_STRIDE + size_t(wpos) * 4 + grp] = bfloat16_t(vsc);"""
-        p1_inputs = ["Q_scaled", "K_q", "K_s", "V_q", "V_s", "rope_const", "params"]
+            float4 vf0 = float4(v_bf0), vf1 = float4(v_bf1);
+            float vmax = max(max(max(abs(vf0.x), abs(vf0.y)), max(abs(vf0.z), abs(vf0.w))),
+                             max(max(abs(vf1.x), abs(vf1.y)), max(abs(vf1.z), abs(vf1.w))));
+            vmax = max(vmax, simd_shuffle_xor(vmax, 1));
+            vmax = max(vmax, simd_shuffle_xor(vmax, 2));
+            vmax = max(vmax, simd_shuffle_xor(vmax, 4));
+            float vsc = max(vmax / 127.0f, 1e-8f);
+            float vinv = 1.0f / vsc;
+            device int8_t* vd = const_cast<device int8_t*>(V_q) + size_t(kv_h) * Q_STRIDE + size_t(wpos) * 256 + base_d;
+            *(device char4*)(vd)     = char4(clamp(rint(vf0 * vinv), -127.0f, 127.0f));
+            *(device char4*)(vd + 4) = char4(clamp(rint(vf1 * vinv), -127.0f, 127.0f));
+            if ((lane & 7) == 0) const_cast<device bfloat16_t*>(V_s)[size_t(kv_h) * S_STRIDE + size_t(wpos) * 4 + grp] = bfloat16_t(vsc);"""
+        kv_params = (
+            "const device int8_t* K_head, const device bfloat16_t* Ks_head, "
+            "const device int8_t* V_head, const device bfloat16_t* Vs_head"
+        )
         kv_setup = f"""
     uint grp = lane >> 3;
     constexpr size_t Q_STRIDE = size_t({budget}) * 256;
@@ -893,52 +694,62 @@ def get_ring_fused_decode_kernels(kv_mode: KVMode, budget: int, n_splits: int | 
     const device int8_t* V_head = V_q + size_t(kv_h) * Q_STRIDE + base_d;
     const device bfloat16_t* Vs_head = V_s + size_t(kv_h) * S_STRIDE + grp;"""
         kv_call = "K_head, Ks_head, V_head, Vs_head"
-    else:
-        prep_inputs = [
-            "Q_proj", "K_raw", "V_raw", "QW", "KW",
-            "K_q", "K_s", "K_b", "V_q", "V_s", "V_b",
-            "rope_const", "params", "scale_eps",
-        ]
+        k_load = """
+                uint2 rk = *(const device uint2*)(K_head + size_t(phys) * 256);
+                half ks = half(Ks_head[size_t(phys) * 4]);
+                half4 hk0 = half4(as_type<char4>(rk.x)) * ks;
+                half4 hk1 = half4(as_type<char4>(rk.y)) * ks;"""
+        v_load = """
+                uint2 rv = *(const device uint2*)(V_head + size_t(phys) * 256);
+                half vs = half(Vs_head[size_t(phys) * 4]);
+                half4 hv0 = half4(as_type<char4>(rv.x));
+                half4 hv1 = half4(as_type<char4>(rv.y));"""
+        v_sm = " * vs"
+    elif kv_mode == "q4":
+        kv_only = ["K_q", "K_s", "K_b", "V_q", "V_s", "V_b"]
         prep_write = f"""
-        uint grp = lane >> 3;
-        constexpr size_t Q_STRIDE = size_t({budget}) * 32;
-        constexpr size_t S_STRIDE = size_t({budget}) * 4;
-        float4 kf0 = float4(k_bf0), kf1 = float4(k_bf1);
-        float kmin = min(min(min(kf0.x, kf0.y), min(kf0.z, kf0.w)), min(min(kf1.x, kf1.y), min(kf1.z, kf1.w)));
-        float kmax = max(max(max(kf0.x, kf0.y), max(kf0.z, kf0.w)), max(max(kf1.x, kf1.y), max(kf1.z, kf1.w)));
-        kmin = min(kmin, simd_shuffle_xor(kmin, 1)); kmin = min(kmin, simd_shuffle_xor(kmin, 2)); kmin = min(kmin, simd_shuffle_xor(kmin, 4));
-        kmax = max(kmax, simd_shuffle_xor(kmax, 1)); kmax = max(kmax, simd_shuffle_xor(kmax, 2)); kmax = max(kmax, simd_shuffle_xor(kmax, 4));
-        float ksc = max((kmax - kmin) / 15.0f, 1e-8f);
-        float kinv = 1.0f / ksc;
-        uint4 kq0 = uint4(clamp(rint((kf0 - kmin) * kinv), 0.0f, 15.0f));
-        uint4 kq1 = uint4(clamp(rint((kf1 - kmin) * kinv), 0.0f, 15.0f));
-        uint32_t kw = (kq0.x) | (kq0.y << 4) | (kq0.z << 8) | (kq0.w << 12)
-                    | (kq1.x << 16) | (kq1.y << 20) | (kq1.z << 24) | (kq1.w << 28);
-        const_cast<device uint32_t*>(K_q)[size_t(kv_h) * Q_STRIDE + size_t(wpos) * 32 + lane] = kw;
-        if ((lane & 7) == 0) {{
-            size_t sc_off = size_t(kv_h) * S_STRIDE + size_t(wpos) * 4 + grp;
-            const_cast<device bfloat16_t*>(K_s)[sc_off] = bfloat16_t(ksc);
-            const_cast<device bfloat16_t*>(K_b)[sc_off] = bfloat16_t(kmin);
-        }}
+            uint grp = lane >> 3;
+            constexpr size_t Q_STRIDE = size_t({budget}) * 32;
+            constexpr size_t S_STRIDE = size_t({budget}) * 4;
+            float4 kf0 = float4(k_bf0), kf1 = float4(k_bf1);
+            float kmin = min(min(min(kf0.x, kf0.y), min(kf0.z, kf0.w)), min(min(kf1.x, kf1.y), min(kf1.z, kf1.w)));
+            float kmax = max(max(max(kf0.x, kf0.y), max(kf0.z, kf0.w)), max(max(kf1.x, kf1.y), max(kf1.z, kf1.w)));
+            kmin = min(kmin, simd_shuffle_xor(kmin, 1)); kmin = min(kmin, simd_shuffle_xor(kmin, 2)); kmin = min(kmin, simd_shuffle_xor(kmin, 4));
+            kmax = max(kmax, simd_shuffle_xor(kmax, 1)); kmax = max(kmax, simd_shuffle_xor(kmax, 2)); kmax = max(kmax, simd_shuffle_xor(kmax, 4));
+            float ksc = max((kmax - kmin) / 15.0f, 1e-8f);
+            float kinv = 1.0f / ksc;
+            uint4 kq0 = uint4(clamp(rint((kf0 - kmin) * kinv), 0.0f, 15.0f));
+            uint4 kq1 = uint4(clamp(rint((kf1 - kmin) * kinv), 0.0f, 15.0f));
+            uint32_t kw = (kq0.x) | (kq0.y << 4) | (kq0.z << 8) | (kq0.w << 12)
+                        | (kq1.x << 16) | (kq1.y << 20) | (kq1.z << 24) | (kq1.w << 28);
+            const_cast<device uint32_t*>(K_q)[size_t(kv_h) * Q_STRIDE + size_t(wpos) * 32 + lane] = kw;
+            if ((lane & 7) == 0) {{
+                size_t sc_off = size_t(kv_h) * S_STRIDE + size_t(wpos) * 4 + grp;
+                const_cast<device bfloat16_t*>(K_s)[sc_off] = bfloat16_t(ksc);
+                const_cast<device bfloat16_t*>(K_b)[sc_off] = bfloat16_t(kmin);
+            }}
 
-        float4 vf0 = float4(v_bf0), vf1 = float4(v_bf1);
-        float vmin = min(min(min(vf0.x, vf0.y), min(vf0.z, vf0.w)), min(min(vf1.x, vf1.y), min(vf1.z, vf1.w)));
-        float vmax = max(max(max(vf0.x, vf0.y), max(vf0.z, vf0.w)), max(max(vf1.x, vf1.y), max(vf1.z, vf1.w)));
-        vmin = min(vmin, simd_shuffle_xor(vmin, 1)); vmin = min(vmin, simd_shuffle_xor(vmin, 2)); vmin = min(vmin, simd_shuffle_xor(vmin, 4));
-        vmax = max(vmax, simd_shuffle_xor(vmax, 1)); vmax = max(vmax, simd_shuffle_xor(vmax, 2)); vmax = max(vmax, simd_shuffle_xor(vmax, 4));
-        float vsc = max((vmax - vmin) / 15.0f, 1e-8f);
-        float vinv = 1.0f / vsc;
-        uint4 vq0 = uint4(clamp(rint((vf0 - vmin) * vinv), 0.0f, 15.0f));
-        uint4 vq1 = uint4(clamp(rint((vf1 - vmin) * vinv), 0.0f, 15.0f));
-        uint32_t vw = (vq0.x) | (vq0.y << 4) | (vq0.z << 8) | (vq0.w << 12)
-                    | (vq1.x << 16) | (vq1.y << 20) | (vq1.z << 24) | (vq1.w << 28);
-        const_cast<device uint32_t*>(V_q)[size_t(kv_h) * Q_STRIDE + size_t(wpos) * 32 + lane] = vw;
-        if ((lane & 7) == 0) {{
-            size_t sc_off = size_t(kv_h) * S_STRIDE + size_t(wpos) * 4 + grp;
-            const_cast<device bfloat16_t*>(V_s)[sc_off] = bfloat16_t(vsc);
-            const_cast<device bfloat16_t*>(V_b)[sc_off] = bfloat16_t(vmin);
-        }}"""
-        p1_inputs = ["Q_scaled", "K_q", "K_s", "K_b", "V_q", "V_s", "V_b", "rope_const", "params"]
+            float4 vf0 = float4(v_bf0), vf1 = float4(v_bf1);
+            float vmin = min(min(min(vf0.x, vf0.y), min(vf0.z, vf0.w)), min(min(vf1.x, vf1.y), min(vf1.z, vf1.w)));
+            float vmax = max(max(max(vf0.x, vf0.y), max(vf0.z, vf0.w)), max(max(vf1.x, vf1.y), max(vf1.z, vf1.w)));
+            vmin = min(vmin, simd_shuffle_xor(vmin, 1)); vmin = min(vmin, simd_shuffle_xor(vmin, 2)); vmin = min(vmin, simd_shuffle_xor(vmin, 4));
+            vmax = max(vmax, simd_shuffle_xor(vmax, 1)); vmax = max(vmax, simd_shuffle_xor(vmax, 2)); vmax = max(vmax, simd_shuffle_xor(vmax, 4));
+            float vsc = max((vmax - vmin) / 15.0f, 1e-8f);
+            float vinv = 1.0f / vsc;
+            uint4 vq0 = uint4(clamp(rint((vf0 - vmin) * vinv), 0.0f, 15.0f));
+            uint4 vq1 = uint4(clamp(rint((vf1 - vmin) * vinv), 0.0f, 15.0f));
+            uint32_t vw = (vq0.x) | (vq0.y << 4) | (vq0.z << 8) | (vq0.w << 12)
+                        | (vq1.x << 16) | (vq1.y << 20) | (vq1.z << 24) | (vq1.w << 28);
+            const_cast<device uint32_t*>(V_q)[size_t(kv_h) * Q_STRIDE + size_t(wpos) * 32 + lane] = vw;
+            if ((lane & 7) == 0) {{
+                size_t sc_off = size_t(kv_h) * S_STRIDE + size_t(wpos) * 4 + grp;
+                const_cast<device bfloat16_t*>(V_s)[sc_off] = bfloat16_t(vsc);
+                const_cast<device bfloat16_t*>(V_b)[sc_off] = bfloat16_t(vmin);
+            }}"""
+        kv_params = (
+            "const device uint32_t* K_head, const device bfloat16_t* Ks_head, const device bfloat16_t* Kb_head, "
+            "const device uint32_t* V_head, const device bfloat16_t* Vs_head, const device bfloat16_t* Vb_head"
+        )
         kv_setup = f"""
     uint grp = lane >> 3;
     constexpr size_t Q_STRIDE = size_t({budget}) * 32;
@@ -950,202 +761,360 @@ def get_ring_fused_decode_kernels(kv_mode: KVMode, budget: int, n_splits: int | 
     const device bfloat16_t* Vs_head = V_s + size_t(kv_h) * S_STRIDE + grp;
     const device bfloat16_t* Vb_head = V_b + size_t(kv_h) * S_STRIDE + grp;"""
         kv_call = "K_head, Ks_head, Kb_head, V_head, Vs_head, Vb_head"
+        k_load = """
+                uint32_t kw = K_head[size_t(phys) * 32];
+                half ks = half(Ks_head[size_t(phys) * 4]);
+                half kb = half(Kb_head[size_t(phys) * 4]);
+                half4 hk0 = fma(half4(kw & 15u, (kw >> 4) & 15u, (kw >> 8) & 15u, (kw >> 12) & 15u), ks, kb);
+                half4 hk1 = fma(half4((kw >> 16) & 15u, (kw >> 20) & 15u, (kw >> 24) & 15u, (kw >> 28) & 15u), ks, kb);"""
+        v_load = """
+                uint32_t vw = V_head[size_t(phys) * 32];
+                half vs = half(Vs_head[size_t(phys) * 4]);
+                half vb = half(Vb_head[size_t(phys) * 4]);
+                half4 hv0 = fma(half4(vw & 15u, (vw >> 4) & 15u, (vw >> 8) & 15u, (vw >> 12) & 15u), vs, vb);
+                half4 hv1 = fma(half4((vw >> 16) & 15u, (vw >> 20) & 15u, (vw >> 24) & 15u, (vw >> 28) & 15u), vs, vb);"""
+        v_sm = ""
+    else:
+        raise ValueError(f"Unsupported kv_mode={kv_mode!r}")
+    return kv_only, prep_write, kv_params, kv_setup, kv_call, k_load, v_load, v_sm
 
-    # Stage 0: 16 simdgroups (1 per Q head). All 16 do q_norm + RoPE(q) * q_scale -> Q_scaled (fp16);
-    # the first 4 (q_h < 4) also do k_norm + in-place ring_write(wpos).
-    prep_src = f"""
+
+@lru_cache(maxsize=64)
+def get_ring_fused_decode_kernels(kv_mode: KVMode, budget: int, n_splits: int | None = None):
+    """Compile and cache 2-Stage Cooperative 4-SG/TG Ring-FA v4 `(k_p1, k_p2, n_splits)`."""
+    if budget not in FUSED_V3_BUDGET_SPLITS:
+        raise ValueError(f"Budget {budget} not in specialized budgets {tuple(FUSED_V3_BUDGET_SPLITS)}")
+    ns = FUSED_V3_BUDGET_SPLITS[budget] if n_splits is None else int(n_splits)
+    kv_only, prep_write, kv_params, kv_setup, kv_call, k_load, v_load, v_sm = _v4_kv_snippets(kv_mode, budget)
+    fn_name = f"run_ring_seg_v4_{kv_mode}_b{budget}_s{ns}"
+    p1_inputs = ["Q_proj", "K_raw", "V_raw", "QW", "KW", *kv_only, "rope_const", "params", "scale_eps"]
+
+    header = f"""
+static inline void {fn_name}(
+    int p_start, int count, int phys_start,
+    uint lane, uint sub_q, bool is_rot, bool is_hi_rot, uint rot_off,
+    const device float* rope_const,
+    {kv_params},
+    threadgroup half* sm_k, threadgroup half* sm_v,
+    half4 qa, half4 qb,
+    thread float& m, thread float& l, thread float4& oa, thread float4& ob
+) {{
+    if (count <= 0) return;
+    uint base_d = lane * 8;
+    float4 cs4 = float4(1.0f), cs4_1 = float4(1.0f), ss4 = float4(0.0f), ss4_1 = float4(0.0f);
+    if (is_rot) {{
+        float4 f0 = *(const device float4*)(rope_const + rot_off);
+        float4 f1 = *(const device float4*)(rope_const + rot_off + 4);
+        cs4 = metal::cos(4.0f * f0); ss4 = metal::sin(4.0f * f0);
+        cs4_1 = metal::cos(4.0f * f1); ss4_1 = metal::sin(4.0f * f1);
+    }}
+    for (int blk = 0; blk < count; blk += 64) {{
+        int blk_n = min(64, count - blk);
+        float4 c0 = float4(1.0f), s0_r = float4(0.0f), c1 = float4(1.0f), s1_r = float4(0.0f);
+        if (is_rot) {{
+            float fp = float(p_start + blk + int(sub_q));
+            float4 f0 = *(const device float4*)(rope_const + rot_off);
+            float4 f1 = *(const device float4*)(rope_const + rot_off + 4);
+            c0 = metal::cos(fp * f0); s0_r = metal::sin(fp * f0);
+            c1 = metal::cos(fp * f1); s1_r = metal::sin(fp * f1);
+        }}
+        int blk_n4 = blk_n & ~3;
+        for (int i = 0; i < blk_n4; i += 4) {{
+            int phys = phys_start + blk + i + int(sub_q);
+            {{
+                {k_load}
+                if (is_rot) {{
+                    float4 k0 = float4(hk0), k1 = float4(hk1);
+                    float4 kp0 = simd_shuffle_xor(k0, 4);
+                    float4 kp1 = simd_shuffle_xor(k1, 4);
+                    if (!is_hi_rot) {{ k0 = fma(k0, c0, -kp0 * s0_r); k1 = fma(k1, c1, -kp1 * s1_r); }}
+                    else            {{ k0 = fma(k0, c0,  kp0 * s0_r); k1 = fma(k1, c1,  kp1 * s1_r); }}
+                    float4 nc0 = fma(c0, cs4, -s0_r * ss4); s0_r = fma(s0_r, cs4, c0 * ss4); c0 = nc0;
+                    float4 nc1 = fma(c1, cs4_1, -s1_r * ss4_1); s1_r = fma(s1_r, cs4_1, c1 * ss4_1); c1 = nc1;
+                    hk0 = half4(k0); hk1 = half4(k1);
+                }}
+                *(threadgroup half4*)(sm_k + sub_q * 256 + base_d)     = hk0;
+                *(threadgroup half4*)(sm_k + sub_q * 256 + base_d + 4) = hk1;
+                {v_load}
+                *(threadgroup half4*)(sm_v + sub_q * 256 + base_d)     = hv0{v_sm};
+                *(threadgroup half4*)(sm_v + sub_q * 256 + base_d + 4) = hv1{v_sm};
+            }}
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            uint4 rk0 = *(const threadgroup uint4*)(sm_k + 0 * 256 + base_d);
+            uint4 rk1 = *(const threadgroup uint4*)(sm_k + 1 * 256 + base_d);
+            uint4 rk2 = *(const threadgroup uint4*)(sm_k + 2 * 256 + base_d);
+            uint4 rk3 = *(const threadgroup uint4*)(sm_k + 3 * 256 + base_d);
+            half4 p0 = fma(qa, as_type<half4>(rk0.xy), qb * as_type<half4>(rk0.zw));
+            half4 p1 = fma(qa, as_type<half4>(rk1.xy), qb * as_type<half4>(rk1.zw));
+            half4 p2 = fma(qa, as_type<half4>(rk2.xy), qb * as_type<half4>(rk2.zw));
+            half4 p3 = fma(qa, as_type<half4>(rk3.xy), qb * as_type<half4>(rk3.zw));
+            float4 d = float4(float((p0.x + p0.y) + (p0.z + p0.w)),
+                              float((p1.x + p1.y) + (p1.z + p1.w)),
+                              float((p2.x + p2.y) + (p2.z + p2.w)),
+                              float((p3.x + p3.y) + (p3.z + p3.w)));
+            d += simd_shuffle_xor(d, 1);
+            d += simd_shuffle_xor(d, 2);
+            d += simd_shuffle_xor(d, 4);
+            d += simd_shuffle_xor(d, 8);
+            d += simd_shuffle_xor(d, 16);
+            float bm = max(max(d.x, d.y), max(d.z, d.w));
+            if (bm > m) {{
+                float a = (m == -INFINITY) ? 0.0f : metal::fast::exp2(m - bm);
+                l *= a; oa *= a; ob *= a; m = bm;
+            }}
+            float4 w = metal::fast::exp2(d - m);
+            l += (w.x + w.y) + (w.z + w.w);
+            uint4 rv0 = *(const threadgroup uint4*)(sm_v + 0 * 256 + base_d);
+            uint4 rv1 = *(const threadgroup uint4*)(sm_v + 1 * 256 + base_d);
+            uint4 rv2 = *(const threadgroup uint4*)(sm_v + 2 * 256 + base_d);
+            uint4 rv3 = *(const threadgroup uint4*)(sm_v + 3 * 256 + base_d);
+            oa = fma(float4(as_type<half4>(rv0.xy)), w.x, oa); ob = fma(float4(as_type<half4>(rv0.zw)), w.x, ob);
+            oa = fma(float4(as_type<half4>(rv1.xy)), w.y, oa); ob = fma(float4(as_type<half4>(rv1.zw)), w.y, ob);
+            oa = fma(float4(as_type<half4>(rv2.xy)), w.z, oa); ob = fma(float4(as_type<half4>(rv2.zw)), w.z, ob);
+            oa = fma(float4(as_type<half4>(rv3.xy)), w.w, oa); ob = fma(float4(as_type<half4>(rv3.zw)), w.w, ob);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }}
+        if (blk_n4 < blk_n) {{
+            int n_tok = blk_n - blk_n4;
+            int phys = phys_start + blk + blk_n4 + int(sub_q);
+            if (int(sub_q) < n_tok) {{
+                {k_load}
+                if (is_rot) {{
+                    float4 k0 = float4(hk0), k1 = float4(hk1);
+                    float4 kp0 = simd_shuffle_xor(k0, 4);
+                    float4 kp1 = simd_shuffle_xor(k1, 4);
+                    if (!is_hi_rot) {{ k0 = fma(k0, c0, -kp0 * s0_r); k1 = fma(k1, c1, -kp1 * s1_r); }}
+                    else            {{ k0 = fma(k0, c0,  kp0 * s0_r); k1 = fma(k1, c1,  kp1 * s1_r); }}
+                    hk0 = half4(k0); hk1 = half4(k1);
+                }}
+                *(threadgroup half4*)(sm_k + sub_q * 256 + base_d)     = hk0;
+                *(threadgroup half4*)(sm_k + sub_q * 256 + base_d + 4) = hk1;
+                {v_load}
+                *(threadgroup half4*)(sm_v + sub_q * 256 + base_d)     = hv0{v_sm};
+                *(threadgroup half4*)(sm_v + sub_q * 256 + base_d + 4) = hv1{v_sm};
+            }}
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (int u = 0; u < n_tok; ++u) {{
+                uint4 rk = *(const threadgroup uint4*)(sm_k + u * 256 + base_d);
+                half4 p = fma(qa, as_type<half4>(rk.xy), qb * as_type<half4>(rk.zw));
+                float sc = simd_sum(float((p.x + p.y) + (p.z + p.w)));
+                uint4 rv = *(const threadgroup uint4*)(sm_v + u * 256 + base_d);
+                float4 v0 = float4(as_type<half4>(rv.xy)), v1 = float4(as_type<half4>(rv.zw));
+                if (sc > m) {{
+                    float a = (m == -INFINITY) ? 0.0f : metal::fast::exp2(m - sc);
+                    l = fma(l, a, 1.0f); oa = fma(oa, a, v0); ob = fma(ob, a, v1); m = sc;
+                }} else {{
+                    float w = metal::fast::exp2(sc - m);
+                    l += w; oa = fma(v0, w, oa); ob = fma(v1, w, ob);
+                }}
+            }}
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }}
+    }}
+}}
+"""
+
+    p1_src = f"""
+    constexpr int D = 256;
+    constexpr int BUDGET = {budget};
+    constexpr int N_SPLITS = {ns};
     constexpr float LOG2E = 1.4426950408889634f;
+
     uint lane = thread_position_in_threadgroup.x;
-    uint q_h = thread_position_in_grid.z;
+    uint sub_q = thread_position_in_threadgroup.y;
+    uint split_id = threadgroup_position_in_grid.y;
+    uint kv_h = threadgroup_position_in_grid.z;
+    uint q_h = kv_h * 4 + sub_q;
     uint base_d = lane * 8;
 
+    threadgroup half sm_k[4 * 256];
+    threadgroup half sm_v[4 * 256];
+
+    int keep = params[0];
+    int ring_start = params[1];
     int length = params[2];
     int wpos = params[3];
     float q_scale = scale_eps[0] * LOG2E;
     float eps = scale_eps[1];
 
-    const device bfloat16_t* qp = Q_proj + size_t(q_h) * 512 + base_d;
-    bfloat4 qwa = *(const device bfloat4*)(QW + base_d);
-    bfloat4 qwb = *(const device bfloat4*)(QW + base_d + 4);
-    float4 qa = float4(*(const device bfloat4*)(qp));
-    float4 qb = float4(*(const device bfloat4*)(qp + 4));
-    float q_ss = simd_sum(dot(qa, qa) + dot(qb, qb));
-    float q_inv = metal::rsqrt(q_ss * (1.0f / 256.0f) + eps);
-    qa = float4(bfloat4(qa * q_inv) * qwa);
-    qb = float4(bfloat4(qb * q_inv) * qwb);
-
-    float4 qpa = simd_shuffle_xor(qa, 4);
-    float4 qpb = simd_shuffle_xor(qb, 4);
-    if (lane < 8) {{
-        uint rot_off = (lane & 3) * 8;
-        float pos = float(length - 1);
-        float4 f0 = *(const device float4*)(rope_const + rot_off);
-        float4 f1 = *(const device float4*)(rope_const + rot_off + 4);
-        float4 c0 = metal::cos(pos * f0), s0 = metal::sin(pos * f0);
-        float4 c1 = metal::cos(pos * f1), s1 = metal::sin(pos * f1);
-        if (lane < 4) {{ qa = fma(qa, c0, -qpa * s0); qb = fma(qb, c1, -qpb * s1); }}
-        else          {{ qa = fma(qa, c0,  qpa * s0); qb = fma(qb, c1,  qpb * s1); }}
+    // Inline q_norm + RoPE(q) * q_scale (zero Stage 0 launch, zero Q_scaled DRAM traffic!)
+    half4 qa, qb;
+    {{
+        const device bfloat16_t* qp = Q_proj + size_t(q_h) * 512 + base_d;
+        bfloat4 qwa = *(const device bfloat4*)(QW + base_d);
+        bfloat4 qwb = *(const device bfloat4*)(QW + base_d + 4);
+        float4 qfa = float4(*(const device bfloat4*)(qp));
+        float4 qfb = float4(*(const device bfloat4*)(qp + 4));
+        float q_inv = metal::rsqrt(simd_sum(dot(qfa, qfa) + dot(qfb, qfb)) * (1.0f / 256.0f) + eps);
+        qfa = float4(bfloat4(qfa * q_inv) * qwa);
+        qfb = float4(bfloat4(qfb * q_inv) * qwb);
+        if (lane < 8) {{
+            float4 qpa = simd_shuffle_xor(qfa, 4);
+            float4 qpb = simd_shuffle_xor(qfb, 4);
+            uint ro = (lane & 3) * 8;
+            float pos = float(length - 1);
+            float4 f0 = *(const device float4*)(rope_const + ro);
+            float4 f1 = *(const device float4*)(rope_const + ro + 4);
+            float4 c0 = metal::cos(pos * f0), s0 = metal::sin(pos * f0);
+            float4 c1 = metal::cos(pos * f1), s1 = metal::sin(pos * f1);
+            if (lane < 4) {{ qfa = fma(qfa, c0, -qpa * s0); qfb = fma(qfb, c1, -qpb * s1); }}
+            else          {{ qfa = fma(qfa, c0,  qpa * s0); qfb = fma(qfb, c1,  qpb * s1); }}
+        }}
+        qa = half4(float4(bfloat4(qfa)) * q_scale);
+        qb = half4(float4(bfloat4(qfb)) * q_scale);
     }}
-    device half* qdst = Q_scaled + size_t(q_h) * 256 + base_d;
-    *(device half4*)(qdst)     = half4(float4(bfloat4(qa)) * q_scale);
-    *(device half4*)(qdst + 4) = half4(float4(bfloat4(qb)) * q_scale);
 
-    if (q_h < 4) {{
-        uint kv_h = q_h;
+    float m = -INFINITY, l = 0.0f;
+    float4 oa = float4(0.0f), ob = float4(0.0f);
+    {kv_setup}
+
+    // Scan already-written tokens [0 .. length - 1) so there is zero race with wpos!
+    int prev_len = length - 1;
+    int chunk = (prev_len + N_SPLITS - 1) / N_SPLITS;
+    int t_start = int(split_id) * chunk;
+    int t_end = min(t_start + chunk, prev_len);
+    bool is_rot = (lane < 8);
+    bool is_hi_rot = (lane >= 4);
+    uint rot_off = (lane & 3) * 8;
+
+    if (t_start < t_end) {{
+        int seg0_end = min(prev_len, keep);
+        int win_len = max(0, prev_len - keep);
+        int seg1_len = min(win_len, BUDGET - ring_start);
+        int seg1_end = keep + seg1_len;
+
+        int a0 = max(t_start, 0), b0 = min(t_end, seg0_end);
+        if (a0 < b0) {fn_name}(a0, b0 - a0, a0, lane, sub_q, is_rot, is_hi_rot, rot_off, rope_const, {kv_call}, sm_k, sm_v, qa, qb, m, l, oa, ob);
+
+        int a1 = max(t_start, keep), b1 = min(t_end, seg1_end);
+        if (a1 < b1) {fn_name}(a1, b1 - a1, ring_start + (a1 - keep), lane, sub_q, is_rot, is_hi_rot, rot_off, rope_const, {kv_call}, sm_k, sm_v, qa, qb, m, l, oa, ob);
+
+        int a2 = max(t_start, seg1_end), b2 = min(t_end, prev_len);
+        if (a2 < b2) {fn_name}(a2, b2 - a2, keep + (a2 - seg1_end), lane, sub_q, is_rot, is_hi_rot, rot_off, rope_const, {kv_call}, sm_k, sm_v, qa, qb, m, l, oa, ob);
+    }}
+
+    // Last split writes K_ring[wpos]/V_ring[wpos] in-place and attends to new token (length - 1)!
+    if (int(split_id) == N_SPLITS - 1) {{
         const device bfloat16_t* krp = K_raw + size_t(kv_h) * 256 + base_d;
         const device bfloat16_t* vrp = V_raw + size_t(kv_h) * 256 + base_d;
         bfloat4 kwa = *(const device bfloat4*)(KW + base_d);
         bfloat4 kwb = *(const device bfloat4*)(KW + base_d + 4);
         float4 ka = float4(*(const device bfloat4*)(krp));
         float4 kb = float4(*(const device bfloat4*)(krp + 4));
-        float k_ss = simd_sum(dot(ka, ka) + dot(kb, kb));
-        float k_inv = metal::rsqrt(k_ss * (1.0f / 256.0f) + eps);
+        float k_inv = metal::rsqrt(simd_sum(dot(ka, ka) + dot(kb, kb)) * (1.0f / 256.0f) + eps);
         bfloat4 k_bf0 = bfloat4(ka * k_inv) * kwa;
         bfloat4 k_bf1 = bfloat4(kb * k_inv) * kwb;
         bfloat4 v_bf0 = *(const device bfloat4*)(vrp);
         bfloat4 v_bf1 = *(const device bfloat4*)(vrp + 4);
-        {prep_write}
-    }}
-"""
-
-    # Stage 1: Ultra-slim Pass 1 (minimal register pressure -> full M4 GPU occupancy!)
-    fn_name = f"run_ring_seg_v3_{kv_mode}_b{budget}_s{ns}"
-    p1_src = f"""
-    constexpr int D = 256;
-    constexpr int BUDGET = {budget};
-    constexpr int N_SPLITS = {ns};
-
-    uint lane = thread_position_in_threadgroup.x;
-    uint split_id = thread_position_in_grid.y;
-    uint kv_h = thread_position_in_grid.z;
-    uint q_h0 = kv_h * 4;
-    uint base_d = lane * 8;
-
-    int keep = params[0];
-    int ring_start = params[1];
-    int length = params[2];
-
-    const device half* qp0 = Q_scaled + size_t(q_h0 + 0) * D + base_d;
-    const device half* qp1 = Q_scaled + size_t(q_h0 + 1) * D + base_d;
-    const device half* qp2 = Q_scaled + size_t(q_h0 + 2) * D + base_d;
-    const device half* qp3 = Q_scaled + size_t(q_h0 + 3) * D + base_d;
-    half4 q0a = *(const device half4*)(qp0), q0b = *(const device half4*)(qp0 + 4);
-    half4 q1a = *(const device half4*)(qp1), q1b = *(const device half4*)(qp1 + 4);
-    half4 q2a = *(const device half4*)(qp2), q2b = *(const device half4*)(qp2 + 4);
-    half4 q3a = *(const device half4*)(qp3), q3b = *(const device half4*)(qp3 + 4);
-
-    float m0 = -INFINITY, l0 = 0.0f, m1 = -INFINITY, l1 = 0.0f;
-    float m2 = -INFINITY, l2 = 0.0f, m3 = -INFINITY, l3 = 0.0f;
-    float4 o0a = float4(0.0f), o0b = float4(0.0f), o1a = float4(0.0f), o1b = float4(0.0f);
-    float4 o2a = float4(0.0f), o2b = float4(0.0f), o3a = float4(0.0f), o3b = float4(0.0f);
-
-    {kv_setup}
-
-    int chunk = (length + N_SPLITS - 1) / N_SPLITS;
-    int t_start = int(split_id) * chunk;
-    int t_end = min(t_start + chunk, length);
-
-    bool is_rot = (lane < 8);
-    bool is_hi_rot = (lane >= 4);
-    uint rot_off = (lane & 3) * 8;
-    float4 f0 = float4(0.0f), f1 = float4(0.0f);
-    float4 cs0 = float4(1.0f), cs1 = float4(1.0f);
-    float4 ss0 = float4(0.0f), ss1 = float4(0.0f);
-    if (is_rot) {{
-        f0  = *(const device float4*)(rope_const + rot_off);
-        f1  = *(const device float4*)(rope_const + rot_off + 4);
-        cs0 = *(const device float4*)(rope_const + 32 + rot_off);
-        cs1 = *(const device float4*)(rope_const + 32 + rot_off + 4);
-        ss0 = *(const device float4*)(rope_const + 64 + rot_off);
-        ss1 = *(const device float4*)(rope_const + 64 + rot_off + 4);
+        if (sub_q == 0) {{
+            {prep_write}
+        }}
+        half4 hk0 = half4(k_bf0), hk1 = half4(k_bf1);
+        if (is_rot) {{
+            float4 k0 = float4(hk0), k1 = float4(hk1);
+            float4 kp0 = simd_shuffle_xor(k0, 4);
+            float4 kp1 = simd_shuffle_xor(k1, 4);
+            float pos = float(length - 1);
+            float4 f0 = *(const device float4*)(rope_const + rot_off);
+            float4 f1 = *(const device float4*)(rope_const + rot_off + 4);
+            float4 c0 = metal::cos(pos * f0), s0_r = metal::sin(pos * f0);
+            float4 c1 = metal::cos(pos * f1), s1_r = metal::sin(pos * f1);
+            if (!is_hi_rot) {{ k0 = fma(k0, c0, -kp0 * s0_r); k1 = fma(k1, c1, -kp1 * s1_r); }}
+            else            {{ k0 = fma(k0, c0,  kp0 * s0_r); k1 = fma(k1, c1,  kp1 * s1_r); }}
+            hk0 = half4(k0); hk1 = half4(k1);
+        }}
+        half4 p = fma(qa, hk0, qb * hk1);
+        float sc = simd_sum(float((p.x + p.y) + (p.z + p.w)));
+        float4 v0 = float4(v_bf0), v1 = float4(v_bf1);
+        if (sc > m) {{
+            float a = (m == -INFINITY) ? 0.0f : metal::fast::exp2(m - sc);
+            l = fma(l, a, 1.0f); oa = fma(oa, a, v0); ob = fma(ob, a, v1); m = sc;
+        }} else {{
+            float w = metal::fast::exp2(sc - m);
+            l += w; oa = fma(v0, w, oa); ob = fma(v1, w, ob);
+        }}
     }}
 
-    if (t_start < t_end) {{
-        int seg0_end = min(length, keep);
-        int win_len = max(0, length - keep);
-        int seg1_len = min(win_len, BUDGET - ring_start);
-        int seg1_end = keep + seg1_len;
-
-        int a0 = max(t_start, 0), b0 = min(t_end, seg0_end);
-        if (a0 < b0) {fn_name}(a0, b0 - a0, a0, is_rot, is_hi_rot, f0, f1, cs0, cs1, ss0, ss1, {kv_call}, q0a, q0b, q1a, q1b, q2a, q2b, q3a, q3b, m0, l0, o0a, o0b, m1, l1, o1a, o1b, m2, l2, o2a, o2b, m3, l3, o3a, o3b);
-
-        int a1 = max(t_start, keep), b1 = min(t_end, seg1_end);
-        if (a1 < b1) {fn_name}(a1, b1 - a1, ring_start + (a1 - keep), is_rot, is_hi_rot, f0, f1, cs0, cs1, ss0, ss1, {kv_call}, q0a, q0b, q1a, q1b, q2a, q2b, q3a, q3b, m0, l0, o0a, o0b, m1, l1, o1a, o1b, m2, l2, o2a, o2b, m3, l3, o3a, o3b);
-
-        int a2 = max(t_start, seg1_end), b2 = min(t_end, length);
-        if (a2 < b2) {fn_name}(a2, b2 - a2, keep + (a2 - seg1_end), is_rot, is_hi_rot, f0, f1, cs0, cs1, ss0, ss1, {kv_call}, q0a, q0b, q1a, q1b, q2a, q2b, q3a, q3b, m0, l0, o0a, o0b, m1, l1, o1a, o1b, m2, l2, o2a, o2b, m3, l3, o3a, o3b);
-    }}
-
-    for (int h_i = 0; h_i < 4; ++h_i) {{
-        size_t o_off = (size_t(q_h0 + h_i) * N_SPLITS + size_t(split_id)) * D + base_d;
-        float4 oa = (h_i == 0) ? o0a : ((h_i == 1) ? o1a : ((h_i == 2) ? o2a : o3a));
-        float4 ob = (h_i == 0) ? o0b : ((h_i == 1) ? o1b : ((h_i == 2) ? o2b : o3b));
-        *(device float4*)(partial_o + o_off)     = oa;
-        *(device float4*)(partial_o + o_off + 4) = ob;
-    }}
+    // Store normalized fp16 partial_o (oa / l) -> 2x less scratch DRAM, 100% fp16 overflow-proof!
+    float inv_l = (l > 0.0f) ? (1.0f / l) : 0.0f;
+    size_t o_off = (size_t(q_h) * N_SPLITS + size_t(split_id)) * D + base_d;
+    *(device half4*)(partial_o + o_off)     = half4(oa * inv_l);
+    *(device half4*)(partial_o + o_off + 4) = half4(ob * inv_l);
     if (lane == 0) {{
-        partial_m[size_t(q_h0 + 0) * N_SPLITS + split_id] = m0; partial_l[size_t(q_h0 + 0) * N_SPLITS + split_id] = l0;
-        partial_m[size_t(q_h0 + 1) * N_SPLITS + split_id] = m1; partial_l[size_t(q_h0 + 1) * N_SPLITS + split_id] = l1;
-        partial_m[size_t(q_h0 + 2) * N_SPLITS + split_id] = m2; partial_l[size_t(q_h0 + 2) * N_SPLITS + split_id] = l2;
-        partial_m[size_t(q_h0 + 3) * N_SPLITS + split_id] = m3; partial_l[size_t(q_h0 + 3) * N_SPLITS + split_id] = l3;
+        partial_m[size_t(q_h) * N_SPLITS + split_id] = m;
+        partial_l[size_t(q_h) * N_SPLITS + split_id] = l;
     }}
 """
 
+    # Stage 2: 4-SG cooperative parallel split reduction + * sigmoid(gate)
     p2_src = f"""
     constexpr int D = 256;
     constexpr int N_SPLITS = {ns};
+    constexpr int NSG = 4;
     uint lane = thread_position_in_threadgroup.x;
+    uint sg = thread_position_in_threadgroup.y;
     uint q_h = thread_position_in_grid.z;
     uint base_d = lane * 8;
 
     const device float* mp = partial_m + size_t(q_h) * N_SPLITS;
     const device float* lp = partial_l + size_t(q_h) * N_SPLITS;
-    const device float* op = partial_o + size_t(q_h) * N_SPLITS * D + base_d;
+    const device half* op = partial_o + size_t(q_h) * N_SPLITS * D + base_d;
 
     float m_max = -INFINITY;
-    for (int s = 0; s < N_SPLITS; ++s) m_max = max(m_max, mp[s]);
-    float l_sum = 0.0f;
+    for (int s = int(lane); s < N_SPLITS; s += 32) m_max = max(m_max, mp[s]);
+    m_max = simd_max(m_max);
+
+    float l_part = 0.0f;
     float4 o0 = float4(0.0f), o1 = float4(0.0f);
-    for (int s = 0; s < N_SPLITS; ++s) {{
+    for (int s = int(sg); s < N_SPLITS; s += NSG) {{
         float ms = mp[s];
         if (ms == -INFINITY) continue;
-        float w = metal::exp2(ms - m_max);
-        l_sum = fma(lp[s], w, l_sum);
-        const device float* os = op + size_t(s) * D;
-        o0 = fma(*(const device float4*)(os), w, o0);
-        o1 = fma(*(const device float4*)(os + 4), w, o1);
+        float w = lp[s] * metal::fast::exp2(ms - m_max);
+        l_part += w;
+        uint4 ro = *(const device uint4*)(op + size_t(s) * D);
+        o0 = fma(float4(as_type<half4>(ro.xy)), w, o0);
+        o1 = fma(float4(as_type<half4>(ro.zw)), w, o1);
     }}
-    float inv_l = (l_sum > 0.0f) ? (1.0f / l_sum) : 0.0f;
-    const device bfloat16_t* gp = Q_proj + size_t(q_h) * 512 + 256 + base_d;
-    float4 g0 = float4(*(const device bfloat4*)(gp));
-    float4 g1 = float4(*(const device bfloat4*)(gp + 4));
-    float4 sig0 = 1.0f / (1.0f + metal::exp(-g0));
-    float4 sig1 = 1.0f / (1.0f + metal::exp(-g1));
-    device bfloat16_t* dst = out + size_t(q_h) * D + base_d;
-    *(device bfloat4*)(dst)     = bfloat4((o0 * inv_l) * sig0);
-    *(device bfloat4*)(dst + 4) = bfloat4((o1 * inv_l) * sig1);
+
+    threadgroup float sm_l[NSG];
+    threadgroup float sm_o[NSG * D];
+    if (lane == 0) sm_l[sg] = l_part;
+    *(threadgroup float4*)(sm_o + sg * D + base_d)     = o0;
+    *(threadgroup float4*)(sm_o + sg * D + base_d + 4) = o1;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (sg == 0) {{
+        float l_sum = sm_l[0];
+        float4 tot0 = o0, tot1 = o1;
+        for (int g = 1; g < NSG; ++g) {{
+            l_sum += sm_l[g];
+            tot0 += *(threadgroup float4*)(sm_o + g * D + base_d);
+            tot1 += *(threadgroup float4*)(sm_o + g * D + base_d + 4);
+        }}
+        float inv_l = (l_sum > 0.0f) ? (1.0f / l_sum) : 0.0f;
+        const device bfloat16_t* gp = Q_proj + size_t(q_h) * 512 + 256 + base_d;
+        float4 g0 = float4(*(const device bfloat4*)(gp));
+        float4 g1 = float4(*(const device bfloat4*)(gp + 4));
+        device bfloat16_t* dst = out + size_t(q_h) * D + base_d;
+        *(device bfloat4*)(dst)     = bfloat4((tot0 * inv_l) / (1.0f + metal::fast::exp(-g0)));
+        *(device bfloat4*)(dst + 4) = bfloat4((tot1 * inv_l) / (1.0f + metal::fast::exp(-g1)));
+    }}
 """
 
-    k_prep = mx.fast.metal_kernel(
-        name=f"macjarvis_ring_prep_{kv_mode}_b{budget}",
-        input_names=prep_inputs,
-        output_names=["Q_scaled"],
-        source=prep_src,
-    )
     k_p1 = mx.fast.metal_kernel(
-        name=f"macjarvis_ring_fa_v3s_{kv_mode}_b{budget}_s{ns}_p1",
+        name=f"macjarvis_ring_fa_v4_{kv_mode}_b{budget}_s{ns}_p1",
         input_names=p1_inputs,
         output_names=["partial_o", "partial_m", "partial_l"],
         header=header,
         source=p1_src,
     )
     k_p2 = mx.fast.metal_kernel(
-        name=f"macjarvis_ring_fa_v3s_s{ns}_p2_gated",
+        name=f"macjarvis_ring_fa_v4_s{ns}_p2_gated",
         input_names=["partial_o", "partial_m", "partial_l", "Q_proj"],
         output_names=["out"],
         source=p2_src,
     )
-    return k_prep, k_p1, k_p2, ns
+    return k_p1, k_p2, ns
 
 
 def ring_fused_decode(
@@ -1168,34 +1137,28 @@ def ring_fused_decode(
     n_splits: int | None = None,
     params_arr: mx.array | None = None,
 ) -> mx.array:
-    """Run Slim-Register Fused Ring-FA v3 (3 slim Metal dispatches: prep+write -> FA -> reduce+gate).
+    """Run 2-Stage Cooperative 4-SG/TG Ring-FA v4 decode (p1_v4 -> p2_v4_coop).
 
+    Adaptively selects `n_splits=32` when `length <= 4096` and `n_splits=64` above 4K.
     Returns flat contiguous `(1, 1, 4096)` bfloat16 ready for `o_proj(out)`.
     """
-    k_prep, k_p1, k_p2, ns = get_ring_fused_decode_kernels(kv_mode, budget, n_splits=n_splits)
+    eff_splits = n_splits if n_splits is not None else (32 if length <= 4096 else FUSED_V3_BUDGET_SPLITS[budget])
+    k_p1, k_p2, ns = get_ring_fused_decode_kernels(kv_mode, budget, n_splits=eff_splits)
     params = params_arr if params_arr is not None else mx.array([keep, ring_start, length, wpos], dtype=mx.int32)
     scale_eps = _scale_eps_array(scale, eps)
     rope_const = rope_freq_table(QWEN35_ROTARY_DIM, rope_base)
-    tg_y = min(4, ns)
 
-    q_scaled = k_prep(
-        inputs=[q_proj_out, k_raw, v_raw, q_norm_w, k_norm_w, *kv_buffers, rope_const, params, scale_eps],
-        grid=(32, 1, QWEN35_HQ),
-        threadgroup=(32, 1, 1),
-        output_shapes=[(QWEN35_HQ, QWEN35_HEAD_DIM)],
-        output_dtypes=[mx.float16],
-    )[0]
     po, pm, pl = k_p1(
-        inputs=[q_scaled, *kv_buffers, rope_const, params],
-        grid=(32, ns, QWEN35_HKV),
-        threadgroup=(32, tg_y, 1),
+        inputs=[q_proj_out, k_raw, v_raw, q_norm_w, k_norm_w, *kv_buffers, rope_const, params, scale_eps],
+        grid=(32, 4 * ns, QWEN35_HKV),
+        threadgroup=(32, 4, 1),
         output_shapes=[(QWEN35_HQ, ns, QWEN35_HEAD_DIM), (QWEN35_HQ, ns), (QWEN35_HQ, ns)],
-        output_dtypes=[mx.float32, mx.float32, mx.float32],
+        output_dtypes=[mx.float16, mx.float32, mx.float32],
     )
     return k_p2(
         inputs=[po, pm, pl, q_proj_out],
-        grid=(32, 1, QWEN35_HQ),
-        threadgroup=(32, 1, 1),
+        grid=(32, 4, QWEN35_HQ),
+        threadgroup=(32, 4, 1),
         output_shapes=[(1, 1, QWEN35_HQ * QWEN35_HEAD_DIM)],
         output_dtypes=[mx.bfloat16],
     )[0]

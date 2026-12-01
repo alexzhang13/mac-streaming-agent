@@ -40,11 +40,16 @@ import numpy as np
 
 from experiments.benchmarks.streaming_suite import (
     DATA_ROOT,
+    MemoryProfiler,
     ReplayEvent,
     SimClock,
     build_replay_agent,
+    collect_stream_stats,
     emem_eval_acc_and_f1,
     emem_eval_score,
+    extract_concise_answer,
+    flush_stream_inbox,
+    probe_without_polluting,
 )
 
 # ---------------------------------------------------------------------------
@@ -542,12 +547,31 @@ class CrafterWorld:
             for m in self.mobs
             if abs(m.x - self.px) <= 4 and abs(m.y - self.py) <= 3
         ]
+        # Strictly causal 9x7 visible viewport landmarks (zero off-screen / future leakage)
+        landmark_names = ("water", "stone", "tree", "coal", "iron", "diamond", "table", "furnace", "plant", "lava", "sand")
+        best_vis: dict[str, tuple[int, int, int]] = {}
+        for dy in range(-3, 4):
+            for dx in range(-4, 5):
+                if dx == 0 and dy == 0:
+                    continue
+                tname = self._tile_at(self.px + dx, self.py + dy)
+                if tname not in landmark_names:
+                    continue
+                dist = abs(dx) + abs(dy)
+                prev = best_vis.get(tname)
+                if prev is None or dist < prev[0]:
+                    best_vis[tname] = (dist, dx, dy)
+        visible_tiles = {
+            name: {"dir": _cardinal_dir(dx, dy), "dist": dist}
+            for name, (dist, dx, dy) in sorted(best_vis.items())
+        }
         return {
             "inventory": dict(self.inv),
             "achievements": dict(self.achievements),
             "player_pos": [self.px, self.py],
             "facing": list(self.facing),
             "nearby_mobs": nearby_mobs,
+            "visible_tiles": visible_tiles,
             "events": events,
             "death_cause": self.death_cause,
         }
@@ -836,25 +860,28 @@ def generate_qa_from_episode(
                 [1, max_step],
             )
 
-    # ---- 4. Spatial: nearest water/tree/stone direction & position at step t ----
-    water_coords = [(x, y) for y, line in enumerate(map_lines) for x, ch in enumerate(line) if ch == "W"]
-    stone_coords = [(x, y) for y, line in enumerate(map_lines) for x, ch in enumerate(line) if ch == "R"]
-    for r in rng.sample(rows[5:], k=min(8, len(rows) - 5)):
+    # ---- 4. Spatial: strictly causal visible 9x7 landmark direction at step t ----
+    spatial_candidates = [
+        r for r in rows[5:]
+        if any(k in (r["info"].get("visible_tiles") or {}) for k in ("water", "stone", "tree", "coal", "sand", "table"))
+    ]
+    rng.shuffle(spatial_candidates)
+    for r in spatial_candidates[: max_per_axis + 2]:
         t = int(r["step"])
         px, py = r["info"]["player_pos"]
-        for name, coords in (("water", water_coords), ("stone", stone_coords)):
-            if not coords:
-                continue
-            nx, ny = min(coords, key=lambda c: abs(c[0] - px) + abs(c[1] - py))
-            direction = _cardinal_dir(nx - px, ny - py)
-            _add(
-                "Spatial",
-                f"{scope_prefix}At step {t} (player at ({px}, {py})), in which cardinal direction was the nearest `{name}` tile?",
-                direction,
-                "Str",
-                [t],
-            )
-            break
+        vt = r["info"].get("visible_tiles") or {}
+        avail = [k for k in ("water", "stone", "tree", "coal", "sand", "table") if k in vt]
+        if not avail:
+            continue
+        name = rng.choice(avail)
+        direction = vt[name]["dir"]
+        _add(
+            "Spatial",
+            f"{scope_prefix}At step {t} (player at ({px}, {py})), in which cardinal direction was the nearest visible `{name}` tile?",
+            direction,
+            "Str",
+            [t],
+        )
 
     # ---- 5. Temporal: ordering of two first occurrences ----
     first_events: list[tuple[str, int]] = []
@@ -959,12 +986,13 @@ def build_emem_crafter_200(
     target_n: int = 200,
     save_frames: bool = True,
 ) -> Path:
-    """Generate 4 fixed Crafter episodes and a balanced 200-question EMemBench QA manifest."""
+    """Generate 4 long-horizon Crafter episodes (all >300 steps, >2x 16K eviction) and a balanced 200-Q manifest."""
     root = out_root or (DATA_ROOT / "emembench_crafter")
     root.mkdir(parents=True, exist_ok=True)
-    seeds = seeds or [1, 42, 43, 100]
+    # All 4 default seeds survive 308–500 steps (~36K–58K tokens = 2.4x–3.8x 16K Ring-KV evictions)
+    seeds = seeds or [1, 7, 17, 23]
 
-    all_qs: list[dict[str, Any]] = []
+    by_seed_cat: dict[tuple[int, str], list[dict[str, Any]]] = defaultdict(list)
     episodes_meta: list[dict[str, Any]] = []
 
     for seed in seeds:
@@ -974,22 +1002,20 @@ def build_emem_crafter_200(
         # Full-episode Qs + mid-episode QHC=250 Qs (tests online mid-stream recall!)
         qs_full = generate_qa_from_episode(log_path, map_path, seed=seed, qhc=-1, max_per_axis=6, rng_seed=42)
         qs_mid = generate_qa_from_episode(log_path, map_path, seed=seed, qhc=min(250, steps_per_seed // 2), max_per_axis=3, rng_seed=108)
-        all_qs.extend(qs_full)
-        all_qs.extend(qs_mid)
+        for q in qs_full + qs_mid:
+            by_seed_cat[(seed, q["category"])].append(q)
         n_steps = sum(1 for _ in log_path.open("r", encoding="utf-8"))
         episodes_meta.append({"seed": seed, "log_path": str(log_path.relative_to(root)), "map_path": str(map_path.relative_to(root)), "steps": n_steps})
 
-    # Stratified round-robin trim to exact `target_n` (default 200)
-    by_cat: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for q in all_qs:
-        by_cat[q["category"]].append(q)
+    # Stratified round-robin across BOTH seeds AND 7 categories for exact balance (50 Qs/seed, ~29 Qs/axis)
     chosen: list[dict[str, Any]] = []
     cats = ["Single-Hop", "Multi-Hop", "Induction", "Spatial", "Temporal", "Logical", "Adversarial"]
+    pair_order = [(s, c) for c in cats for s in seeds]
     idx = 0
-    while len(chosen) < target_n and any(by_cat[c] for c in cats):
-        c = cats[idx % len(cats)]
-        if by_cat[c]:
-            chosen.append(by_cat[c].pop(0))
+    while len(chosen) < target_n and any(by_seed_cat[k] for k in pair_order):
+        k = pair_order[idx % len(pair_order)]
+        if by_seed_cat[k]:
+            chosen.append(by_seed_cat[k].pop(0))
         idx += 1
 
     qa_path = root / f"qa_{len(chosen)}.jsonl"
@@ -1019,12 +1045,14 @@ def _format_crafter_step(rec: dict[str, Any]) -> str:
     events = ", ".join(rec["info"].get("events", [])) or "none"
     ach = ", ".join(k for k, v in rec.get("achievements_unlocked", {}).items() if v > 0) or "none"
     mobs = ", ".join(f"{m['kind']}({m['dx']:+d},{m['dy']:+d})" for m in rec["info"].get("nearby_mobs", [])) or "none"
+    vt = rec["info"].get("visible_tiles") or {}
+    vis_s = ", ".join(f"{k}={v['dir']}(d={v['dist']})" for k, v in vt.items()) or "grass"
     return (
-        f"Step {rec['step']} | Action: {rec['action_name']} | Pos: ({pos[0]}, {pos[1]}) | Reward: {rec['reward']}\n"
-        f"HUD: HP={inv['health']} Food={inv['food']} Drink={inv['drink']} Energy={inv['energy']} | "
-        f"Inv: wood={inv['wood']} stone={inv['stone']} coal={inv['coal']} iron={inv['iron']} diamond={inv['diamond']} | "
-        f"Tools: w_pick={inv['wood_pickaxe']} s_pick={inv['stone_pickaxe']} w_sword={inv['wood_sword']}\n"
-        f"Events: {events} | Achievements unlocked: {ach} | Nearby mobs: {mobs}"
+        f"Step {rec['step']} | Action: {rec['action_name']} | Pos: ({pos[0]}, {pos[1]}) | "
+        f"health={inv['health']} food={inv['food']} drink={inv['drink']} energy={inv['energy']} "
+        f"wood={inv['wood']} stone={inv['stone']} coal={inv['coal']} iron={inv['iron']} diamond={inv['diamond']} "
+        f"wood_pickaxe={inv['wood_pickaxe']} stone_pickaxe={inv['stone_pickaxe']} wood_sword={inv['wood_sword']} | "
+        f"Visible: {vis_s} | Events: {events} | Achievements: {ach} | Mobs: {mobs}"
     )
 
 
@@ -1036,6 +1064,8 @@ def evaluate_emem_crafter(
     max_questions: int | None = None,
     with_vision: bool = False,
     with_repl: bool = True,
+    with_memory_tools: bool = True,
+    unbounded_kv: bool = False,
     budget: int = 16384,
     kv_mode: str = "q8",
     memory_cap_mb: float = 16.0,
@@ -1045,14 +1075,32 @@ def evaluate_emem_crafter(
     root = data_root or (DATA_ROOT / "emembench_crafter")
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     qa_rows = [json.loads(line) for line in (root / manifest["qa_file"]).read_text(encoding="utf-8").splitlines() if line.strip()]
-    if max_questions is not None:
-        qa_rows = qa_rows[:max_questions]
+    if max_questions is not None and max_questions < len(qa_rows):
+        # Stratified round-robin across all 7 axes (preferring seed order so small pilots cover all 7 axes quickly)
+        by_cat_q: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for q in qa_rows:
+            by_cat_q[q["category"]].append(q)
+        cats_order = ["Single-Hop", "Multi-Hop", "Induction", "Spatial", "Temporal", "Logical", "Adversarial"]
+        picked: list[dict[str, Any]] = []
+        ci = 0
+        while len(picked) < max_questions and any(by_cat_q[c] for c in cats_order):
+            c = cats_order[ci % len(cats_order)]
+            if by_cat_q[c]:
+                picked.append(by_cat_q[c].pop(0))
+            ci += 1
+        qa_rows = picked
 
     qs_by_seed: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for q in qa_rows:
         qs_by_seed[int(q["seed"])].append(q)
 
+    eff_mem = with_memory_tools and (not unbounded_kv)
+    eff_repl = with_repl and eff_mem
+    ablation = "react_unbounded" if unbounded_kv else ("full" if (eff_mem and eff_repl) else ("no_repl" if eff_mem else "kv_only"))
+
     scored_rows: list[dict[str, Any]] = []
+    episode_stats: dict[str, Any] = {}
+    all_mem_samples: list[dict[str, Any]] = []
     for ep in manifest["episodes"]:
         seed = int(ep["seed"])
         ep_qs = qs_by_seed.get(seed, [])
@@ -1068,24 +1116,34 @@ def evaluate_emem_crafter(
             trig = int(q["qhc"]) if int(q["qhc"]) > 0 else end_step
             trig = min(trig, end_step)
             trigger_map[trig].append(q)
+        last_needed_step = max(trigger_map.keys())
 
         clock = SimClock(start=1_764_406_800.0 + seed * 86_400)
         ep_work = work_dir / f"seed{seed}"
+        profiler = MemoryProfiler(label=f"seed{seed}")
         agent, screen, _folder = build_replay_agent(
             ep_work,
             clock=clock,
             with_llm=(mode == "llm"),
             with_vision=with_vision,
-            with_repl=with_repl,
+            with_repl=eff_repl,
+            with_memory_tools=eff_mem,
+            unbounded_kv=unbounded_kv,
             budget=budget,
             kv_mode=kv_mode,
             memory_cap_mb=memory_cap_mb,
-            think_interval_s=300.0,
+            think_interval_s=1e9,
             llm=llm,
         )
         try:
+            if mode == "llm":
+                agent._ensure_llm_loaded()
+                profiler.record(0, agent._stream, tag="start")
+            oom_halted = False
             for rec in log_rows:
                 st = int(rec["step"])
+                if st > last_needed_step:
+                    break
                 img_p = str(frames_dir / rec["frame"]) if (with_vision and rec.get("frame")) else None
                 screen.push(
                     ReplayEvent(
@@ -1097,25 +1155,102 @@ def evaluate_emem_crafter(
                     )
                 )
                 agent.tick(force_screen=True)
-                if mode == "llm" and st % 25 == 0:
-                    agent.work()
+                if mode == "llm":
+                    flushed = flush_stream_inbox(agent, min_pending=16)
+                    if flushed > 0 and (st <= 32 or st % 32 < 16 or st == last_needed_step):
+                        profiler.record(st, agent._stream, tag="stream")
+                        if unbounded_kv and not profiler.check_safety():
+                            oom_halted = True
+                            break
 
-                # Strictly causal mid-stream or end-of-episode queries
+                # Strictly causal mid-stream or end-of-episode queries (isolated with mark/rollback!)
+                if trigger_map.get(st) and mode == "llm":
+                    flush_stream_inbox(agent, min_pending=1)
+                    profiler.record(st, agent._stream, tag="pre_qa")
                 for q in trigger_map.get(st, []):
+                    probe_meta: dict[str, Any] = {}
                     if mode == "mock":
-                        # Deterministic sanity-check oracle/mock (checks pipeline end-to-end without loading LLM)
                         pred = str(q["answer"]) if (st % 2 == 0) else "Not answerable"
+                        raw = pred
                     else:
+                        if eff_mem and eff_repl:
+                            tool_guide = (
+                                f"All gameplay steps 1..{st} are saved as SINGLE lines inside `log/YYYY-MM-DD/HH.md` with exact format:\n"
+                                "  Step N | Action: ACTION_NAME | Pos: (x, y) | health=H food=F drink=D energy=E wood=W stone=S coal=C iron=I diamond=X wood_pickaxe=WP stone_pickaxe=SP wood_sword=WS | Visible: tile=dir(d=dist), ... | Events: ... | Achievements: ... | Mobs: ...\n"
+                                "Use ONE short `python` call reading `[l for p in sorted(Path('log').rglob('*.md')) for l in p.read_text().splitlines() if l.startswith('Step ')]` "
+                                "to compute the exact answer cleanly, then reply with ONLY the final answer."
+                            )
+                        elif eff_mem:
+                            tool_guide = (
+                                "Earlier steps evicted from your window are stored in `log/YYYY-MM-DD/HH.md`. "
+                                "Use `search` (e.g. searching for `Step N` or the event/achievement name) or `read` before answering."
+                            )
+                        elif unbounded_kv:
+                            tool_guide = (
+                                "Answer strictly from the full gameplay history in your context. "
+                                "Do not guess if something never happened."
+                            )
+                        else:
+                            tool_guide = (
+                                "Answer strictly from the observations visible in your sliding window. "
+                                "Do not guess if the required step was evicted or never happened."
+                            )
                         prompt = (
-                            f"Answer this question about the Crafter gameplay stream observed so far (up to step {st}). "
-                            f"Use `search` or `python` over `log/` if needed. Give ONLY the concise final answer "
-                            f"(or 'Not answerable' if it never happened).\nQuestion: {q['question']}"
+                            f"Answer this episodic-memory question about the Crafter gameplay observed up to step {st}.\n"
+                            f"{tool_guide}\n"
+                            "Reply with ONLY the exact short final answer (e.g., an integer, an action name like `MOVE_UP`, "
+                            "a direction like `south-west`, `yes`/`no`, or `Not answerable` if it never happened). No explanation.\n"
+                            f"Question: {q['question']}"
                         )
-                        pred = agent.query(prompt).strip()
+                        raw, probe_meta = probe_without_polluting(
+                            agent,
+                            prompt,
+                            max_steps=5 if eff_mem else 1,
+                            max_tokens=420,
+                        )
+                        pred = extract_concise_answer(raw)
                     sc = emem_eval_score(q["answer"], pred, q["answer_type"])
-                    scored_rows.append({**q, "pred": pred, "score": sc, "asked_at_step": st})
+                    scored_rows.append(
+                        {
+                            **q,
+                            "pred": pred,
+                            "raw": raw[:300],
+                            "score": sc,
+                            "asked_at_step": st,
+                            "probe_meta": probe_meta,
+                        }
+                    )
+            if oom_halted:
+                # Score remaining unanswered questions in this episode as 0 (OOM failure)
+                answered_ids = {r["id"] for r in scored_rows}
+                for q in ep_qs:
+                    if q["id"] not in answered_ids:
+                        scored_rows.append(
+                            {
+                                **q,
+                                "pred": "",
+                                "raw": f"[OOM_GUARD_STOPPED] {profiler.oom_reason}",
+                                "score": 0.0,
+                                "asked_at_step": -1,
+                                "probe_meta": {"oom_stopped": True},
+                            }
+                        )
+            if mode == "llm":
+                profiler.record(last_needed_step, agent._stream, tag="end")
+                stats = collect_stream_stats(agent)
+                stats["memory_summary"] = profiler.summary()
+                stats["memory_profile"] = profiler.samples
+                episode_stats[f"seed{seed}"] = stats
+                all_mem_samples.extend(profiler.samples)
         finally:
             agent.close()
+            if mode == "llm":
+                try:
+                    import mlx.core as mx
+
+                    mx.clear_cache()
+                except Exception:
+                    pass
 
     overall_acc, overall_f1 = emem_eval_acc_and_f1(scored_rows)
     by_cat: dict[str, dict[str, Any]] = {}
@@ -1125,12 +1260,25 @@ def evaluate_emem_crafter(
             c_acc, _ = emem_eval_acc_and_f1(sub)
             by_cat[cat] = {"n": len(sub), "acc": c_acc}
 
+    mem_summary: dict[str, Any] = {}
+    if all_mem_samples:
+        mem_summary = {
+            "peak_active_unified_mb": max(s["active_unified_mb"] for s in all_mem_samples),
+            "peak_mlx_active_mb": max(s["mlx_active_mb"] for s in all_mem_samples),
+            "peak_kv_cache_mb": max(s["kv_cache_mb"] for s in all_mem_samples),
+            "max_context_tokens": max(s["context_tokens"] for s in all_mem_samples),
+            "oom_episodes": sum(1 for v in episode_stats.values() if v.get("memory_summary", {}).get("oom_stopped")),
+        }
+
     return {
         "benchmark": "emembench_crafter",
         "mode": mode,
+        "ablation": ablation,
         "total_questions": len(scored_rows),
         "overall_acc": overall_acc,
         "overall_f1": overall_f1,
         "by_category": by_cat,
+        "memory_summary": mem_summary,
+        "episode_stats": episode_stats,
         "samples": scored_rows,
     }

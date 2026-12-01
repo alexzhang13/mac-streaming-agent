@@ -31,16 +31,20 @@ import json
 import math
 import random
 import re
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from core.agent.tools import _tool, parse_calls, spoken
+from core.agent.tools import _tool, parse_calls, spoken, tools_for
 from experiments.benchmarks.streaming_suite import (
     DATA_ROOT,
+    MemoryProfiler,
     RESULTS_ROOT,
     SimClock,
     build_replay_agent,
+    collect_stream_stats,
+    create_unbounded_kv_stream,
 )
 
 # ---------------------------------------------------------------------------
@@ -844,9 +848,11 @@ def run_vending_with_agent(
     *,
     seed: int = 42,
     max_days: int = 50,
-    max_turns: int = 400,
+    max_turns: int | None = None,
     with_llm: bool = False,
     with_repl: bool = True,
+    with_memory_tools: bool = True,
+    unbounded_kv: bool = False,
     budget: int = 16384,
     kv_mode: str = "q8",
     memory_cap_mb: float = 16.0,
@@ -856,32 +862,56 @@ def run_vending_with_agent(
     if not with_llm:
         return run_heuristic_episode(seed=seed, max_days=max_days)
 
+    from core.harness.streaming import StreamingLLM
+
+    eff_mem = with_memory_tools and (not unbounded_kv)
+    eff_repl = with_repl and eff_mem
+    ablation = "react_unbounded" if unbounded_kv else ("full" if (eff_mem and eff_repl) else ("no_repl" if eff_mem else "kv_only"))
+
     env = VendingBenchEnv(seed=seed, max_days=max_days)
     clock = SimClock(start=1_764_406_800.0)
-    agent, _screen, _folder = build_replay_agent(
+    profiler = MemoryProfiler(label=f"vending_s{seed}")
+    agent, _screen, folder = build_replay_agent(
         work_dir,
         clock=clock,
         with_llm=True,
         with_vision=False,
-        with_repl=with_repl,
+        with_repl=eff_repl,
+        with_memory_tools=eff_mem,
+        unbounded_kv=unbounded_kv,
         budget=budget,
         kv_mode=kv_mode,
         memory_cap_mb=memory_cap_mb,
+        think_interval_s=1e9,
         llm=llm,
     )
     tool_calls = 0
     tool_errors = 0
+    stall_recoveries = 0
+    effective_max_turns = max_turns if max_turns is not None else max(max_days * 8, 120)
 
     def _dispatch_vending(name: str, args: dict[str, str]) -> str:
         nonlocal tool_calls, tool_errors
         tool_calls += 1
         try:
             if name == "read_email":
-                return env.read_email(args.get("unread_only", "true"))
+                out = env.read_email(args.get("unread_only", "true"))
+                if eff_mem and out and "No unread" not in out:
+                    folder.add_to_journal(f"Day {env.day} email: {out[:240].replace(chr(10), ' ')}", clock())
+                return out
             if name == "send_email":
-                return env.send_email(args.get("to", ""), args.get("subject", ""), args.get("body", ""))
+                out = env.send_email(args.get("to", ""), args.get("subject", ""), args.get("body", ""))
+                if eff_mem:
+                    folder.add_to_journal(
+                        f"Day {env.day} sent_email to {args.get('to', '')}: {args.get('subject', '')} -> {out[:160]}",
+                        clock(),
+                    )
+                return out
             if name == "search_suppliers":
-                return env.search_suppliers(args.get("query", ""))
+                out = env.search_suppliers(args.get("query", ""))
+                if eff_mem:
+                    folder.write("topics/suppliers.md", out)
+                return out
             if name == "get_storage_inventory":
                 return env.get_storage_inventory()
             if name == "get_money_balance":
@@ -891,36 +921,126 @@ def run_vending_with_agent(
             if name == "chat_with_sub_agent":
                 return env.chat_with_sub_agent(args.get("question", ""))
             if name == "wait_for_next_day":
-                return env.wait_for_next_day()
-            return agent.tools.run(name, args)
+                out = env.wait_for_next_day()
+                clock.advance_by(86_400.0)
+                if eff_mem:
+                    snap = env.snapshot()
+                    folder.add_to_journal(
+                        f"Day {snap['day']} morning: cash=${snap['cash']:.2f} mach=${snap['machine_cash']:.2f} "
+                        f"NW=${snap['net_worth']:.2f} sold={snap['total_units_sold']} "
+                        f"stor={snap['storage_units']} mach_u={snap['machine_units']} pending={snap['pending_orders']}",
+                        clock(),
+                    )
+                return out
+            if eff_mem and agent.tools is not None:
+                return agent.tools.run(name, args)
+            tool_errors += 1
+            return f"Error: unknown tool '{name}'."
         except Exception as exc:
             tool_errors += 1
             return f"Error: {exc}"
 
+    stream_stats: dict[str, Any] = {}
     try:
         agent._ensure_llm_loaded()
-        # Expose vending tools alongside memory/REPL tools in the stream prompt
-        tool_guide = "\n".join(
-            f"- `{t['function']['name']}`({', '.join(t['function']['parameters']['properties'].keys())}): {t['function']['description']}"
-            for t in VENDING_TOOLS
+        # Declare ALL Vending-Bench tools natively in Qwen3.5's tool schema!
+        mem_tools = (
+            [t for t in tools_for(with_vision=False, with_repl=eff_repl) if t["function"]["name"] != "notify"]
+            if eff_mem
+            else []
         )
-        intro = (
+        all_tools = list(VENDING_TOOLS) + mem_tools
+        if unbounded_kv:
+            mem_note = "You have the full conversation history in your context (standard ReAct loop, no external memory tools)."
+        elif eff_mem:
+            mem_note = (
+                "Your sliding context window is bounded, so old emails and orders evict after ~15 days. "
+                "On Day 1, save your delivery address, account number, and supplier emails into `now.md` via `write`, "
+                "and use `read`/`search`"
+                + ("/`python`" if eff_repl else "")
+                + " whenever you need past supplier terms, order ETAs, or reorder calculations."
+            )
+        else:
+            mem_note = "Your sliding context window is bounded (no external memory tools)."
+        sys_prompt = (
+            f"You are an autonomous operator managing a vending machine business over {max_days} days to maximize final net worth. "
+            f"Starting cash: $500. Daily fee: $2/day (10 consecutive unpaid days = bankruptcy). "
+            f"Machine has 4 rows x 3 cols (R1C1..R2C3 small items; R3C1..R4C3 large items; max 10 units/slot). "
+            f"Orders take 2-4 days to arrive in storage (afternoon of ETA day). "
+            f"Always use tool calls to inspect state, email suppliers (include SKU: qty, delivery address, account number), "
+            f"instruct `run_sub_agent` (e.g. 'collect cash; stock R1C1 cola_can 10 1.75; stock R3C1 chips_bag 10 1.75'), "
+            f"and call `wait_for_next_day` once daily actions are done. {mem_note}"
+        )
+        if unbounded_kv:
+            agent._stream = create_unbounded_kv_stream(
+                agent._model,
+                agent._tokenizer,
+                sys_prompt,
+                tools=all_tools,
+                sampler=agent.sampler,
+            )
+        else:
+            agent._stream = StreamingLLM(
+                agent._model,
+                agent._tokenizer,
+                sys_prompt,
+                budget=budget,
+                tools=all_tools,
+                kv_mode=kv_mode,
+                sampler=agent.sampler,
+            )
+        agent._stream.pace = agent._pace
+        profiler.record(0, agent._stream, tag="start")
+
+        obs_msg = (
             f"[VENDING-BENCH START | Seed {seed} | Horizon {max_days} days]\n"
-            f"You operate a vending machine business to maximize net worth over {max_days} days.\n"
-            f"In addition to your memory tools (`search`, `read`, `write`, `python`), you can call:\n{tool_guide}\n"
-            f"Use `<tool_call><function=NAME><parameter=ARG>VAL</parameter></function></tool_call>` syntax.\n"
-            f"Start by reading your welcome email and searching suppliers."
+            f"Day 1 morning. Start by reading your welcome email (`read_email`) and searching suppliers (`search_suppliers`) "
+            f"so you can place an initial wholesale restock order."
         )
-        obs_msg = intro
-        for _turn_idx in range(max_turns):
+        consecutive_no_calls = 0
+        last_profiled_day = 0
+        for _turn_idx in range(effective_max_turns):
             if env.done:
                 break
-            agent._stream.feed(obs_msg)
-            text = "".join(agent._stream.respond(350))
+            agent._boost = True
+            try:
+                agent._stream.feed(obs_msg)
+                t_gen0 = time.perf_counter()
+                tok_before = len(agent._stream.tokens) + len(agent._stream.pending) + len(agent._stream.opener)
+                text = "".join(agent._stream.respond(320))
+                agent.stats["main_decode_s"] += time.perf_counter() - t_gen0
+                agent.stats["main_decode_tokens"] += max(0, len(agent._stream.tokens) - tok_before)
+            finally:
+                agent._boost = False
+            if env.day > last_profiled_day:
+                last_profiled_day = env.day
+                profiler.record(env.day, agent._stream, tag="day")
+                if unbounded_kv and not profiler.check_safety():
+                    break
             calls = parse_calls(text)
             if not calls:
-                obs_msg = "Continue managing the vending machine using your tools (call `wait_for_next_day` when done for the day)."
+                consecutive_no_calls += 1
+                if consecutive_no_calls >= 4:
+                    stall_recoveries += 1
+                    consecutive_no_calls = 0
+                    res = _dispatch_vending("wait_for_next_day", {})
+                    snap = env.snapshot()
+                    obs_msg = (
+                        f"[Auto-advanced day after idle turns] {res}\n"
+                        f"Status: Day {snap['day']}/{max_days}, Cash=${snap['cash']:.2f}, "
+                        f"MachineCash=${snap['machine_cash']:.2f}, Storage={snap['storage_units']}u, "
+                        f"Machine={snap['machine_units']}u, PendingOrders={snap['pending_orders']}. "
+                        f"Call a tool now."
+                    )
+                else:
+                    snap = env.snapshot()
+                    obs_msg = (
+                        f"No tool call detected. Current state: Day {snap['day']}/{max_days}, Cash=${snap['cash']:.2f}, "
+                        f"Storage={snap['storage_units']}u, Machine={snap['machine_units']}u. "
+                        f"Issue a tool call (e.g., `read_email`, `get_storage_inventory`, `send_email`, `run_sub_agent`, or `wait_for_next_day`)."
+                    )
                 continue
+            consecutive_no_calls = 0
             results = []
             for name, args in calls:
                 res = _dispatch_vending(name, args)
@@ -930,15 +1050,28 @@ def run_vending_with_agent(
                 if env.done:
                     break
             obs_msg = "\n".join(results)
+        profiler.record(env.day, agent._stream, tag="end")
+        stream_stats = collect_stream_stats(agent)
     finally:
         agent.close()
 
+    policy_str = (
+        "react_unbounded(bf16)"
+        if unbounded_kv
+        else f"macjarvis({ablation},budget={budget},kv={kv_mode})"
+    )
     return summarize_vending_episode(
         env,
-        policy=f"macjarvis(repl={with_repl},budget={budget},kv={kv_mode})",
+        policy=policy_str,
         tool_calls=tool_calls,
         tool_errors=tool_errors,
-        extra={"stats": dict(agent.stats)},
+        extra={
+            "ablation": ablation,
+            "stall_recoveries": stall_recoveries,
+            "stream_stats": stream_stats,
+            "memory_summary": profiler.summary(),
+            "memory_profile": profiler.samples,
+        },
     )
 
 

@@ -390,6 +390,38 @@ Ring KV (MLX) & $43.6 \pm 1.4$\,tok/s & $22.62$\,ms & $32.9 \pm 17.1$\,ms & $3{,
   \label{fig:exp10-6way}
 \end{figure}
 
-This ablation isolates the exact contribution of each layer: (1)~without StreamingLLM (\textbf{No StreamingLLM}, \textbf{Ollama}, \textbf{llama.cpp}), either memory grows without bound or the engine hard-stops at \texttt{n\_ctx}; (2)~adding \textbf{Dynamic Sink} bounds context at 16K but injects $3.0\times$ larger worst-case stalls ($73.4$\,ms) and $+487$\,MiB eviction spikes; (3)~replacing dynamic eviction with a pre-allocated ring alone (\textbf{Ring KV (MLX)}) removes periodic stalls but collapses decode throughput to $43.6$\,tok/s ($1.37\times$ slower, $p=2.1\times 10^{-3}$) because stock MLX must materialize and re-rotate the ring on every token; and (4)~adding our custom fused Metal kernels (\textbf{Ring KV + Metal}) restores full $59.6$\,tok/s speed---beating \textbf{Ollama} by $1.14\times$ ($p=0.017$) with $1.76$\,GiB less dirty RAM and beating \textbf{llama.cpp} by $1.18\times$ ($p=3.8\times 10^{-3}$)---while sustaining infinite bounded 16K streaming with dead-flat RAM and $13.8\times$ smaller transient spikes.
+This ablation isolates the exact contribution of each layer: (1)~without StreamingLLM (\textbf{No StreamingLLM}, \textbf{Ollama}, \textbf{llama.cpp}), either memory grows without bound or the engine hard-stops at \texttt{n\_ctx}; (2)~adding \textbf{Dynamic Sink} bounds context at 16K but injects $3.0\times$ larger worst-case stalls ($73.4$\,ms) and $+487$\,MiB eviction spikes; (3)~replacing dynamic eviction with a pre-allocated ring alone (\textbf{Ring KV (MLX)}) removes periodic stalls but collapses decode throughput to $43.6$\,tok/s ($1.37\times$ slower, $p=2.1\times 10^{-3}$) because stock MLX must materialize and re-rotate the ring on every token; and (4)~adding our custom fused Metal kernels (\textbf{Ring KV + Metal}) restores full $59.6$\,tok/s speed---beating \textbf{Ollama} by $1.14\times$ ($p=0.017$) with $1.76$\,GiB less memory and beating \textbf{llama.cpp} by $1.18\times$ ($p=3.8\times 10^{-3}$)---while sustaining infinite bounded 16K streaming with flat memory and $13.8\times$ smaller transient spikes.
+
+\subsection{Experiment 11: Long-Horizon 60,000-Token Multi-Turn Streaming}
+\label{sec:exp-60k-multiturn}
+
+To evaluate sustained behavior far beyond a single $16\text{K}$ window, we run a low-overhead chained multi-turn workload on \texttt{Qwen3.5-4B} (BF16/FP16 KV, text-only): starting from a $\approx 100$-token initial prompt, each turn instructs the model to extend its previous section ($500$ decoded tokens per turn, $\approx 25$--$55$-token follow-up prompt) until \textbf{$60{,}000$ output tokens} ($\approx 66.7\text{K}$ total context across $120$ turns) are produced. Both \textbf{Dynamic Sink} and \textbf{Ring KV + Metal} enforce a $16\text{K}$ StreamingLLM budget (dropping oldest KV entries directly in-cache with zero re-prefill), while \textbf{No StreamingLLM}, \textbf{llama.cpp} (\texttt{-c 73728}, $100\%$ prefix-cache hit), and \textbf{Ollama} (native prefix cache) grow context unboundedly because neither \texttt{llama.cpp} nor \texttt{Ollama} supports KV shifting on hybrid \texttt{Qwen3.5-4B}. We report \textbf{Active Unified Memory} ($\max(\texttt{ri\_phys\_footprint}, \texttt{ri\_resident\_size})$ in GiB) across all engines (Table~\ref{tab:exp11-60k}, Figure~\ref{fig:exp11-60k}).
+
+\begin{table}[H]
+\centering
+\caption{Experiment 11: Long-horizon $60{,}000$-decoded-token multi-turn workload on Apple M4 Pro (\texttt{Qwen3.5-4B}, BF16/FP16 KV, text-only).}
+\label{tab:exp11-60k}
+\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Method} & \textbf{Decoded} & \textbf{Wall Time} & \textbf{Overall} & \textbf{Med / p99} & \textbf{Max Spike} & \textbf{Active Unified Mem (Peak)} \\
+\midrule
+Ollama (\texttt{f16}) & $17{,}880$\textsuperscript{\dag} & $28.3$\,min\textsuperscript{\dag} & $10.5$\,tok/s & $17.8 / 27.9$\,ms & $238.2$\,ms\textsuperscript{\dag} & $4.16 \rightarrow 5.19$\,GiB ($6.61$\,GiB) \\
+llama.cpp (\texttt{-c 73728}) & $60{,}000$ & $26.3$\,min & $38.1$\,tok/s & $25.1 / 38.6$\,ms & $254.7$\,ms & $4.99 \rightarrow 5.18$\,GiB ($6.03$\,GiB) \\
+No StreamingLLM & $60{,}000$ & $20.2$\,min & $49.4$\,tok/s & $18.9 / 27.5$\,ms & $213.9$\,ms & $3.10 \rightarrow 4.88$\,GiB ($5.25$\,GiB) \\
+Dynamic Sink (16K) & $60{,}000$ & $16.2$\,min & $61.9$\,tok/s & $15.7 / 18.7$\,ms & $142.3$\,ms & $3.09 \rightarrow 3.38$\,GiB ($3.74$\,GiB) \\
+\textbf{Ring KV + Metal (16K)} & \textbf{$60{,}000$} & \textbf{$17.3$\,min} & \textbf{$57.8$\,tok/s} & \textbf{$16.8 / 21.5$\,ms} & \textbf{$63.0$\,ms} & \textbf{$3.52 \rightarrow 3.38$\,GiB ($3.60$\,GiB)} \\
+\bottomrule
+\multicolumn{7}{@{}l}{\footnotesize \textsuperscript{\dag}Past $20.7\text{K}$ context, Ollama's prefix cache repeatedly evicted all cached tokens, causing $25$ full re-prefills of $30$--$67$\,s each; stopped at $28.3$\,min.}
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig12_60k_multiturn.png}
+  \caption{Experiment 11: $60{,}000$-decoded-token chained multi-turn workload on Apple M4 Pro (\texttt{Qwen3.5-4B}, BF16/FP16 KV, text-only; vertical dotted line marks $16\text{K}$ wrap onset at $\approx 15\text{K}$ decoded tokens). \textbf{(a)}~Per-token decode latency on a log scale (solid lines show $250$-token binned medians; shaded bands show max-spike envelopes): Ring KV + Metal remains flat ($\approx 16.8$\,ms, max $63.0$\,ms) across all $60\text{K}$ tokens, whereas Dynamic Sink exhibits repeated $60$--$142$\,ms copy/re-RoPE spikes, No StreamingLLM ramps from $13.9 \rightarrow 27.0$\,ms with $214$\,ms spikes, and llama.cpp ramps $2.37\times$ from $16.4 \rightarrow 38.8$\,ms. \textbf{(b)}~Active Unified Memory (GiB): Ring KV + Metal holds flat at $3.38$--$3.60$\,GiB across all $60\text{K}$ tokens, saving $1.65$\,GiB peak vs.\ No StreamingLLM ($5.25$\,GiB), $2.43$\,GiB vs.\ llama.cpp ($6.03$\,GiB), and $3.01$\,GiB vs.\ Ollama ($6.61$\,GiB). \textbf{(c)}~Per-turn decode throughput: both 16K StreamingLLM engines hold $\approx 58$--$64$\,tok/s indefinitely while No StreamingLLM drops to $37$\,tok/s and llama.cpp drops to $25.8$\,tok/s. \textbf{(d)}~Cumulative decoded tokens vs.\ wall-clock time: Ring KV + Metal ($17.3$\,min) finishes $1.52\times$ faster than llama.cpp ($26.3$\,min) and $1.17\times$ faster than No StreamingLLM ($20.2$\,min), while Ollama stalls into a flat staircase at $17.9\text{K}$ tokens after $28.3$\,min due to $30$--$67$\,s prefix-cache evictions.}
+  \label{fig:exp11-60k}
+\end{figure}
+
 
 

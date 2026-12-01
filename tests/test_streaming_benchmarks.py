@@ -13,6 +13,7 @@ from experiments.benchmarks.streaming_suite import (
     compute_binary_metrics,
     emem_eval_acc_and_f1,
     emem_eval_score,
+    extract_concise_answer,
     token_cosine_similarity,
 )
 from experiments.benchmarks.streaming_suite.emem_crafter import (
@@ -161,3 +162,74 @@ def test_vending_bench_economy_and_traps(tmp_path: Path) -> None:
 
     manifest_path = generate_vending_manifest(out_path=tmp_path / "episodes.json", seeds=[42, 43], max_days=50)
     assert manifest_path.is_file()
+
+
+def test_extract_concise_answer_and_proagent_conversation(tmp_path: Path) -> None:
+    assert extract_concise_answer("<think>let me check</think>\nAnswer: `MOVE_UP`.") == "MOVE_UP"
+    assert extract_concise_answer("Final Answer: south-west") == "south-west"
+    assert extract_concise_answer("Not answerable.") == "Not answerable"
+
+    # Verify ProAgentBench extracts real `conversation.user_queries` and filters noise apps
+    raw = [
+        {
+            "metadata": {"participant_id": "p999"},
+            "events": [
+                {"event_id": f"e{i}", "start_time": f"2025-11-28 10:0{i}:00.000", "end_time": f"2025-11-28 10:0{i}:10.000",
+                 "is_llm_event": False, "event_summary": "编辑论文草稿", "detailed_description": "editing thesis",
+                 "content": [{"application": "wps.exe", "window": "thesis.docx"}]}
+                for i in range(4)
+            ]
+            + [
+                {"event_id": "e4", "start_time": "2025-11-28 10:04:00.000", "end_time": "2025-11-28 10:04:30.000",
+                 "is_llm_event": True, "event_summary": "", "detailed_description": "",
+                 "conversation": {"user_queries": ["请帮我润色这段论文摘要"], "llm_responses": ["好的，以下是润色版本"]},
+                 "content": [{"application": "Doubao.exe", "window": "豆包"}]},
+                {"event_id": "e5", "start_time": "2025-11-28 10:05:00.000", "end_time": "2025-11-28 10:05:10.000",
+                 "is_llm_event": False, "event_summary": "桌面空闲状态", "detailed_description": "",
+                 "content": [{"application": "WinOptimizerTray.exe", "window": ""}]},
+                {"event_id": "e6", "start_time": "2025-11-28 10:06:00.000", "end_time": "2025-11-28 10:06:20.000",
+                 "is_llm_event": False, "event_summary": "继续编辑论文", "detailed_description": "normal writing",
+                 "content": [{"application": "wps.exe", "window": "thesis.docx"}]},
+                {"event_id": "e7", "start_time": "2025-11-28 10:07:00.000", "end_time": "2025-11-28 10:07:20.000",
+                 "is_llm_event": False, "event_summary": "保存论文", "detailed_description": "saving file",
+                 "content": [{"application": "wps.exe", "window": "thesis.docx"}]},
+            ],
+        }
+    ]
+    ds = build_proagent_stream_from_raw(raw, out_path=tmp_path / "p999.json", target_n=4, seed=1)
+    d = json.loads(ds.read_text(encoding="utf-8"))
+    pos = [c for c in d["checkpoints"] if c["ground_truth"]]
+    assert len(pos) == 1
+    assert "润色这段论文摘要" in pos[0]["reference_assistance"]
+    assert pos[0]["reference_intent"] == "writing"
+    # Noise event e5 must NOT appear in negative checkpoints
+    assert all(d["sessions"]["p999"][c["checkpoint_idx"]]["app"] != "WinOptimizerTray.exe" for c in d["checkpoints"])
+
+
+def test_memory_profiler_and_confidence_polarity() -> None:
+    from experiments.benchmarks.streaming_suite import MemoryProfiler, read_process_memory_mb
+    from experiments.benchmarks.streaming_suite.proagent_adapter import _parse_proactive_decision
+
+    mem = read_process_memory_mb()
+    assert mem["active_unified_mb"] > 0.0
+
+    prof = MemoryProfiler(label="unit")
+    prof.record(1, None, tag="start")
+    prof.record(2, None, tag="end")
+    s = prof.summary()
+    assert s["samples"] == 2
+    assert s["peak_active_unified_mb"] >= s["start_active_unified_mb"]
+    assert s["oom_stopped"] is False
+
+    # Confidence polarity normalization for ROC-AUC:
+    # "no" with decision confidence 0.95 -> p_assist = 0.05
+    p_no = _parse_proactive_decision('{"need_support": "no", "confidence": 0.95, "intent": "none", "suggestion": ""}')
+    assert p_no["need_support"] is False
+    assert abs(p_no["confidence"] - 0.05) < 1e-6
+
+    p_yes = _parse_proactive_decision('{"need_support": "yes", "confidence": 0.9, "intent": "code", "suggestion": "Fix typo"}')
+    assert p_yes["need_support"] is True
+    assert abs(p_yes["confidence"] - 0.9) < 1e-6
+    assert p_yes["intent"] == "code"
+
+

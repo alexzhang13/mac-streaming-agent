@@ -11,7 +11,9 @@ All scorers are 100% deterministic Python (zero cloud APIs, zero LLM-as-a-judge)
 from __future__ import annotations
 
 import ast
+import ctypes
 import math
+import os
 import re
 import time
 from collections import defaultdict
@@ -453,12 +455,344 @@ class ReplayScreen:
         pass
 
 
-class RecordingAgent(MacJarvisAgent):
-    """`MacJarvisAgent` subclass that records every notification attempt & refusal for scoring."""
+# ---------------------------------------------------------------------------
+# 4. Live OS + MLX Memory Profiling & Unbounded Basic-ReAct KV Stream
+# ---------------------------------------------------------------------------
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+try:
+    _LIBC = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+except OSError:
+    _LIBC = None
+
+
+class _RUsageInfoV4(ctypes.Structure):
+    _fields_ = [
+        ("ri_uuid", ctypes.c_uint8 * 16),
+        ("ri_user_time", ctypes.c_uint64),
+        ("ri_system_time", ctypes.c_uint64),
+        ("ri_pkg_idle_wkups", ctypes.c_uint64),
+        ("ri_interrupt_wkups", ctypes.c_uint64),
+        ("ri_pageins", ctypes.c_uint64),
+        ("ri_wired_size", ctypes.c_uint64),
+        ("ri_resident_size", ctypes.c_uint64),
+        ("ri_phys_footprint", ctypes.c_uint64),
+        ("ri_proc_start_abstime", ctypes.c_uint64),
+        ("ri_proc_exit_abstime", ctypes.c_uint64),
+        ("ri_child_user_time", ctypes.c_uint64),
+        ("ri_child_system_time", ctypes.c_uint64),
+        ("ri_child_pkg_idle_wkups", ctypes.c_uint64),
+        ("ri_child_interrupt_wkups", ctypes.c_uint64),
+        ("ri_child_pageins", ctypes.c_uint64),
+        ("ri_child_elapsed_abstime", ctypes.c_uint64),
+        ("ri_diskio_bytesread", ctypes.c_uint64),
+        ("ri_diskio_byteswritten", ctypes.c_uint64),
+        ("ri_cpu_time_qos_default", ctypes.c_uint64),
+        ("ri_cpu_time_qos_maintenance", ctypes.c_uint64),
+        ("ri_cpu_time_qos_background", ctypes.c_uint64),
+        ("ri_cpu_time_qos_utility", ctypes.c_uint64),
+        ("ri_cpu_time_qos_legacy", ctypes.c_uint64),
+        ("ri_cpu_time_qos_user_initiated", ctypes.c_uint64),
+        ("ri_cpu_time_qos_user_interactive", ctypes.c_uint64),
+        ("ri_billed_system_time", ctypes.c_uint64),
+        ("ri_serviced_system_time", ctypes.c_uint64),
+        ("ri_logical_writes", ctypes.c_uint64),
+        ("ri_lifetime_max_phys_footprint", ctypes.c_uint64),
+        ("ri_instructions", ctypes.c_uint64),
+        ("ri_cycles", ctypes.c_uint64),
+        ("ri_billed_energy", ctypes.c_uint64),
+        ("ri_serviced_energy", ctypes.c_uint64),
+        ("ri_interval_max_phys_footprint", ctypes.c_uint64),
+        ("ri_runnable_time", ctypes.c_uint64),
+    ]
+
+
+def read_process_memory_mb(pid: int | None = None) -> dict[str, float]:
+    """Read Active Unified Memory (`max(ri_phys_footprint, ri_resident_size)`) + MLX memory in MiB."""
+    target_pid = os.getpid() if pid is None else int(pid)
+    phys_mb = rss_mb = active_unified_mb = 0.0
+    if _LIBC is not None:
+        info = _RUsageInfoV4()
+        rc = _LIBC.proc_pid_rusage(target_pid, 4, ctypes.byref(info))
+        if rc == 0:
+            phys_mb = info.ri_phys_footprint / (1024.0 * 1024.0)
+            rss_mb = info.ri_resident_size / (1024.0 * 1024.0)
+            active_unified_mb = max(phys_mb, rss_mb)
+    mlx_active_mb = mlx_peak_mb = mlx_cache_mb = 0.0
+    try:
+        import mlx.core as mx
+
+        mlx_active_mb = mx.get_active_memory() / (1024.0 * 1024.0)
+        mlx_peak_mb = mx.get_peak_memory() / (1024.0 * 1024.0)
+        mlx_cache_mb = mx.get_cache_memory() / (1024.0 * 1024.0)
+    except Exception:
+        pass
+    return {
+        "active_unified_mb": round(active_unified_mb, 2),
+        "phys_footprint_mb": round(phys_mb, 2),
+        "resident_mb": round(rss_mb, 2),
+        "mlx_active_mb": round(mlx_active_mb, 2),
+        "mlx_peak_mb": round(mlx_peak_mb, 2),
+        "mlx_cache_mb": round(mlx_cache_mb, 2),
+    }
+
+
+def _stream_kv_bytes(stream: Any) -> int:
+    if stream is None:
+        return 0
+    if hasattr(stream, "cache_bytes"):
+        try:
+            return int(stream.cache_bytes)
+        except Exception:
+            pass
+    total = 0
+    for c in getattr(stream, "cache", []) or []:
+        if hasattr(c, "nbytes"):
+            try:
+                total += int(c.nbytes)
+                continue
+            except Exception:
+                pass
+        st = getattr(c, "state", None)
+        arrs = st if isinstance(st, (list, tuple)) else ([st] if st is not None else [])
+        for a in arrs:
+            if a is not None and hasattr(a, "nbytes"):
+                total += int(a.nbytes)
+    return total
+
+
+class MemoryProfiler:
+    """Samples OS Active Unified Memory + MLX active/peak + KV cache size over a streaming run."""
+
+    def __init__(self, label: str = "") -> None:
+        self.label = label
+        self.t0 = time.perf_counter()
+        self.samples: list[dict[str, Any]] = []
+        self.oom_stopped: bool = False
+        self.oom_reason: str = ""
+
+    def record(self, step: int | float, stream: Any = None, *, tag: str = "") -> dict[str, Any]:
+        mem = read_process_memory_mb()
+        fed = int(getattr(stream, "fed", 0)) if stream is not None else 0
+        ctx = int(getattr(stream, "context", 0)) if stream is not None else 0
+        kv_mb = round(_stream_kv_bytes(stream) / (1024.0 * 1024.0), 2)
+        pt = {
+            "label": self.label,
+            "tag": tag,
+            "step": step,
+            "elapsed_s": round(time.perf_counter() - self.t0, 2),
+            "fed_tokens": fed,
+            "context_tokens": ctx,
+            "kv_cache_mb": kv_mb,
+            **mem,
+        }
+        self.samples.append(pt)
+        return pt
+
+    def check_safety(self, *, max_proc_gib: float = 11.5, max_host_gib: float = 20.5) -> bool:
+        """Return False (and record reason) if process or host RAM threatens to swap the Mac."""
+        mem = read_process_memory_mb()
+        proc_gib = mem["active_unified_mb"] / 1024.0
+        if proc_gib > max_proc_gib:
+            self.oom_stopped = True
+            self.oom_reason = f"process_active_unified={proc_gib:.2f}GiB > {max_proc_gib:.1f}GiB"
+            return False
+        gate = check_memory_preflight(max_used_gib=max_host_gib)
+        if not gate["ok"]:
+            self.oom_stopped = True
+            self.oom_reason = (
+                f"host_mem={gate['mem_used_gib']:.2f}GiB (limit {max_host_gib:.1f}GiB), "
+                f"swapout={gate['swapout_mbps']:.1f}MB/s"
+            )
+            return False
+        return True
+
+    def summary(self) -> dict[str, Any]:
+        if not self.samples:
+            return {
+                "samples": 0,
+                "oom_stopped": self.oom_stopped,
+                "oom_reason": self.oom_reason,
+            }
+        u = [s["active_unified_mb"] for s in self.samples]
+        ma = [s["mlx_active_mb"] for s in self.samples]
+        kv = [s["kv_cache_mb"] for s in self.samples]
+        ctx = [s["context_tokens"] for s in self.samples]
+        fed = [s["fed_tokens"] for s in self.samples]
+        return {
+            "samples": len(self.samples),
+            "start_active_unified_mb": u[0],
+            "end_active_unified_mb": u[-1],
+            "peak_active_unified_mb": max(u),
+            "delta_active_unified_mb": round(max(u) - u[0], 2),
+            "peak_mlx_active_mb": max(ma),
+            "peak_kv_cache_mb": max(kv),
+            "end_kv_cache_mb": kv[-1],
+            "max_context_tokens": max(ctx),
+            "max_fed_tokens": max(fed),
+            "oom_stopped": self.oom_stopped,
+            "oom_reason": self.oom_reason,
+        }
+
+
+def create_unbounded_kv_stream(
+    model: Any,
+    tokenizer: Any,
+    system_prompt: str,
+    *,
+    tools: list[dict[str, Any]] | None = None,
+    sampler: Any = None,
+    vision: Any = None,
+    vision_max_pixels: int = 245_760,
+) -> Any:
+    """Create a standard Basic ReAct stream backed by stock growing BF16 MLX `KVCache` (no Ring-KV eviction)."""
+    import mlx.core as mx
+    from mlx_lm.models.cache import KVCache, make_prompt_cache
+
+    from core.harness.streaming import StreamingLLM
+
+    class UnboundedKVCacheStream(StreamingLLM):
+        def reset(self) -> None:
+            self.tokens = []
+            self.pending = list(self.sink)
+            self.fed = 0
+            self.cache = make_prompt_cache(self.model)
+            self._kv_layers = [c for c in self.cache if isinstance(c, KVCache)]
+            self.windows = []
+
+        @property
+        def context(self) -> int:
+            return int(self._kv_layers[0].offset) if self._kv_layers else 0
+
+        @property
+        def cache_bytes(self) -> int:
+            return _stream_kv_bytes(self)
+
+        def data_movement_stats(self) -> dict[str, float]:
+            return {
+                "kv_cache_mb": round(self.cache_bytes / (1024.0**2), 2),
+                "last_kv_read_mb": 0.0,
+                "last_kv_write_mb": 0.0,
+                "last_evict_copy_mb": 0.0,
+                "cum_kv_read_gb": 0.0,
+                "cum_kv_write_gb": 0.0,
+                "cum_evict_copy_gb": 0.0,
+                "cum_kv_total_gb": 0.0,
+            }
+
+        def mark(self):
+            recurrent = []
+            kv_offsets = []
+            for c in self.cache:
+                if isinstance(c, KVCache):
+                    kv_offsets.append(int(c.offset))
+                else:
+                    recurrent.append([mx.array(a) if a is not None else None for a in c.cache])
+            return (len(self.tokens), list(self.pending), kv_offsets, recurrent)
+
+        def rollback(self, mark) -> None:
+            n_tokens, saved_pending, saved_offsets, saved_recurrent = mark
+            added = max(0, len(self.tokens) - n_tokens)
+            kv_i = rec_i = 0
+            for c in self.cache:
+                if isinstance(c, KVCache):
+                    old_off = saved_offsets[kv_i]
+                    kv_i += 1
+                    if added > 0:
+                        trim_n = max(0, int(c.offset) - old_off)
+                        if trim_n > 0 and hasattr(c, "trim"):
+                            c.trim(trim_n)
+                        else:
+                            c.offset = old_off
+                else:
+                    saved = saved_recurrent[rec_i]
+                    rec_i += 1
+                    for j, a in enumerate(saved):
+                        c.cache[j] = a
+            self.tokens = self.tokens[:n_tokens]
+            self.pending = list(saved_pending)
+            mx.eval([c.state for c in self.cache])
+
+    return UnboundedKVCacheStream(
+        model,
+        tokenizer,
+        system_prompt,
+        budget=1_048_576,
+        sampler=sampler,
+        tools=tools,
+        vision=vision,
+        vision_max_pixels=vision_max_pixels,
+        kv_mode="bf16",
+        use_ring=False,
+        use_custom_kernels=False,
+    )
+
+
+class RecordingAgent(MacJarvisAgent):
+    """`MacJarvisAgent` subclass that records every notification attempt & refusal for scoring,
+    and optionally supports pure `kv_only` or `react_unbounded` (growing BF16 KVCache) ablations
+    without touching `core/`.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        with_memory_tools: bool = True,
+        unbounded_kv: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        self.with_memory_tools = bool(with_memory_tools)
+        self.unbounded_kv = bool(unbounded_kv)
+        self._kv_only_stream_ready = False
         super().__init__(*args, **kwargs)
         self.notification_attempts: list[dict[str, Any]] = []
+
+    def _ensure_llm_loaded(self) -> None:
+        super()._ensure_llm_loaded()
+        if (
+            (not self.with_memory_tools or self.unbounded_kv)
+            and self._model_loaded
+            and self._stream is not None
+            and not self._kv_only_stream_ready
+        ):
+            if self.unbounded_kv:
+                react_prompt = (
+                    "You are a standard local ReAct assistant observing a continuous stream of events. "
+                    "Answer questions concisely and honestly based ONLY on the observations in your context history. "
+                    "Never fabricate facts; if something was never observed or is missing, say 'Not answerable'."
+                )
+                self._stream = create_unbounded_kv_stream(
+                    self._model,
+                    self._tokenizer,
+                    react_prompt,
+                    tools=None,
+                    sampler=self.sampler,
+                    vision=getattr(self._model, "vision_tower", None) if self.with_vision else None,
+                    vision_max_pixels=self.vision_max_pixels,
+                )
+                self._stream.pace = self._pace
+                self._kv_only_stream_ready = True
+                return
+            # Replace the stream ONCE with a tool-free StreamingLLM (pure bounded Ring-KV ablation)
+            from core.harness.streaming import StreamingLLM
+
+            kv_only_prompt = (
+                "You are a local macOS assistant with a bounded sliding-window context. "
+                "Answer questions concisely and honestly based ONLY on the observations visible in your context. "
+                "Never fabricate facts; if something was never observed or is missing, say 'Not answerable'."
+            )
+            self._stream = StreamingLLM(
+                self._model,
+                self._tokenizer,
+                kv_only_prompt,
+                budget=self.budget,
+                tools=None,
+                vision=getattr(self._model, "vision_tower", None) if self.with_vision else None,
+                vision_max_pixels=self.vision_max_pixels,
+                kv_mode=self.kv_mode,
+                sampler=self.sampler,
+            )
+            self._stream.pace = self._pace
+            self._kv_only_stream_ready = True
 
     def _notify_tool(
         self,
@@ -517,15 +851,18 @@ def build_replay_agent(
     with_llm: bool = False,
     with_vision: bool = False,
     with_repl: bool = True,
+    with_memory_tools: bool = True,
+    unbounded_kv: bool = False,
     vision_latest: int = 2,
     budget: int = 16384,
     kv_mode: str = "q8",
     memory_cap_mb: float = 16.0,
     model_repo: str = "mlx-community/Qwen3.5-4B-MLX-4bit",
     enforce_policy: bool = False,
-    think_interval_s: float = 0.0,
+    think_interval_s: float = 1e9,
     notify_interval_s: float = 0.0,
     llm: tuple[Any, Any] | None = None,
+    sampler: Any = None,
     debug: bool = False,
 ) -> tuple[RecordingAgent, ReplayScreen, MemoryFolder]:
     """Construct a clean isolated `RecordingAgent` wired to a strictly causal `ReplayScreen`."""
@@ -541,18 +878,26 @@ def build_replay_agent(
         sensors=None if enforce_policy else _CachedReplaySensors(),
         memory=folder,
     )
+    if with_llm and sampler is None:
+        from mlx_lm.sample_utils import make_sampler
+
+        sampler = make_sampler(temp=0.0)
+    eff_mem_tools = with_memory_tools and (not unbounded_kv)
     agent = RecordingAgent(
         env,
         debug=debug,
         with_llm=with_llm,
         with_vision=with_vision,
-        with_repl=with_repl,
+        with_repl=with_repl and eff_mem_tools,
+        with_memory_tools=eff_mem_tools,
+        unbounded_kv=unbounded_kv,
         vision_latest=vision_latest if with_vision else 0,
         model_repo=model_repo,
         hud_state_path=state_dir / "hud_state.json",
         state_dir=state_dir,
         budget=budget,
         kv_mode=kv_mode,
+        sampler=sampler,
         think_interval_s=think_interval_s,
         notify_interval_s=notify_interval_s,
         kv_save_interval_s=999_999.0,
@@ -562,6 +907,109 @@ def build_replay_agent(
         clock=clock,
     )
     return agent, screen, folder
+
+
+def flush_stream_inbox(agent: RecordingAgent, *, min_pending: int = 1) -> int:
+    """Feed queued observations into `StreamingLLM` before `MAX_INBOX=40` can drop any."""
+    if not agent.with_llm:
+        return 0
+    if len(agent._inbox) < min_pending:
+        return 0
+    agent._ensure_llm_loaded()
+    n = len(agent._inbox)
+    agent._boost = True
+    try:
+        agent._feed_inbox()
+    finally:
+        agent._boost = False
+    return n
+
+
+def extract_concise_answer(raw: str) -> str:
+    """Strip chain-of-thought tags, leading 'Answer:' labels, and outer quotes/backticks."""
+    text = re.sub(r"<think>.*?</think>", "", str(raw or ""), flags=re.DOTALL).strip()
+    if not text:
+        return ""
+    # Prefer the last non-empty line if the model included a brief preamble before `Answer: X`
+    m = re.search(r"(?:final\s+answer|answer)\s*[:\-]\s*(.+)", text, re.IGNORECASE)
+    if m:
+        text = m.group(1).strip()
+    else:
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        text = lines[-1] if lines else text
+    text = text.strip().rstrip(".").strip("`\"'* ").rstrip(".").strip()
+    return text
+
+
+def collect_stream_stats(agent: RecordingAgent) -> dict[str, Any]:
+    """Snapshot Ring-KV / StreamingLLM data movement and agent decode statistics."""
+    out: dict[str, Any] = {"agent_stats": dict(agent.stats)}
+    st = getattr(agent, "_stream", None)
+    if st is not None:
+        out["fed_tokens"] = int(getattr(st, "fed", 0))
+        out["context_tokens"] = int(getattr(st, "context", 0))
+        out["budget"] = int(getattr(st, "budget", 0))
+        out["sink_tokens"] = len(getattr(st, "sink", []))
+        out["kv_mode"] = str(getattr(st, "kv_mode", ""))
+        out["use_ring"] = bool(getattr(st, "use_ring", False))
+        if hasattr(st, "data_movement_stats"):
+            try:
+                out["data_movement"] = st.data_movement_stats()
+            except Exception:
+                pass
+    return out
+
+
+def probe_without_polluting(
+    agent: RecordingAgent,
+    prompt: str,
+    *,
+    max_steps: int = 5,
+    max_tokens: int = 380,
+    images: list[Any] | None = None,
+    force_final_answer: bool = True,
+) -> tuple[str, dict[str, Any]]:
+    """Run an evaluation probe on `agent` and rollback the KV stream so benchmark Qs never pollute it."""
+    agent._ensure_llm_loaded()
+    flush_stream_inbox(agent, min_pending=1)
+    t0 = time.perf_counter()
+    tools_before = int(agent.stats.get("tool_calls", 0))
+    toks_before = int(agent.stats.get("main_decode_tokens", 0))
+    mark = agent._stream.mark()
+    agent._boost = True
+    try:
+        said, stopped = agent._turn(
+            f"[ASK {agent._stamp('%Y-%m-%d %H:%M')}] {prompt.strip()}",
+            "ask",
+            max_steps=max_steps,
+            max_tokens=max_tokens,
+            images=images,
+        )
+        # If the model exhausted `max_steps` on tool calls without outputting its final text answer,
+        # give it one concise no-tool turn to state the answer from the tool outputs already in context.
+        if force_final_answer and not stopped and not said.strip():
+            said2, stopped2 = agent._turn(
+                "Stop calling tools now. Based strictly on the observations and tool outputs above, "
+                "reply with ONLY the final answer in the exact requested format.",
+                "ask",
+                max_steps=1,
+                max_tokens=160,
+            )
+            if said2.strip():
+                said = said2
+            stopped = stopped or stopped2
+    finally:
+        agent._boost = False
+        agent._stream.rollback(mark)
+    meta = {
+        "elapsed_s": round(time.perf_counter() - t0, 3),
+        "stopped": bool(stopped),
+        "tool_calls": int(agent.stats.get("tool_calls", 0)) - tools_before,
+        "decode_tokens": int(agent.stats.get("main_decode_tokens", 0)) - toks_before,
+        "context_tokens": int(getattr(agent._stream, "context", 0)),
+        "fed_tokens": int(getattr(agent._stream, "fed", 0)),
+    }
+    return said, meta
 
 
 def check_memory_preflight(max_used_gib: float = 19.5) -> dict[str, Any]:
@@ -588,6 +1036,7 @@ def check_memory_preflight(max_used_gib: float = 19.5) -> dict[str, Any]:
 __all__ = [
     "BinaryMetrics",
     "DATA_ROOT",
+    "MemoryProfiler",
     "RESULTS_ROOT",
     "RecordingAgent",
     "ReplayEvent",
@@ -597,9 +1046,15 @@ __all__ = [
     "build_replay_agent",
     "canonicalize_not_answerable",
     "check_memory_preflight",
+    "collect_stream_stats",
     "compute_binary_metrics",
+    "create_unbounded_kv_stream",
     "emem_eval_acc_and_f1",
     "emem_eval_score",
+    "extract_concise_answer",
+    "flush_stream_inbox",
     "infer_answer_type",
+    "probe_without_polluting",
+    "read_process_memory_mb",
     "token_cosine_similarity",
 ]

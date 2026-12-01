@@ -91,110 +91,176 @@ def cmd_fetch(args: argparse.Namespace) -> None:
 
 
 def cmd_eval(args: argparse.Namespace) -> None:
+    import gc
+    import os
+
+    shared_llm: tuple[Any, Any] | None = None
+    unbounded_kv = args.ablation == "react_unbounded"
+    with_memory_tools = args.ablation in ("full", "no_repl")
+    with_repl = (args.ablation == "full") and (not args.no_repl)
+
     if args.mode == "llm":
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
         gate = check_memory_preflight(max_used_gib=args.max_mem_gib)
-        print(f"[preflight] {gate}")
+        print(f"[preflight] {gate}", flush=True)
         if not gate["ok"] and not args.force:
             raise SystemExit(
                 f"[ABORT] Memory pre-flight failed ({gate['mem_used_gib']} GiB used > {gate['limit_gib']} GiB "
                 f"or swapout={gate['swapout_mbps']} MB/s). Free RAM before loading the 4B model."
             )
+        from core.runtime.loading import load_model
+
+        t_load = time.perf_counter()
+        print(f"[model]    Loading {args.model} once (with_vision={args.with_vision}) ...", flush=True)
+        shared_llm = load_model(args.model, with_vision=args.with_vision)
+        try:
+            import mlx.core as mx
+
+            mx.reset_peak_memory()
+        except Exception:
+            pass
+        print(f"[model]    Loaded in {time.perf_counter() - t_load:.2f}s", flush=True)
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    out_dir = Path(args.out_dir) if args.out_dir else (RESULTS_ROOT / f"{stamp}_{args.mode}")
+    out_dir = Path(args.out_dir) if args.out_dir else (RESULTS_ROOT / f"{stamp}_{args.mode}_{args.ablation}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    summary: dict[str, Any] = {"mode": args.mode, "bench": args.bench, "results": {}}
+    summary: dict[str, Any] = {
+        "mode": args.mode,
+        "ablation": args.ablation,
+        "bench": args.bench,
+        "budget": args.budget,
+        "kv_mode": args.kv_mode,
+        "model": args.model if args.mode == "llm" else "mock",
+        "results": {},
+    }
 
-    with tempfile.TemporaryDirectory(prefix="macjarvis_stream_bench_") as tmp_s:
-        tmp = Path(tmp_s)
-        for name in _selected(args.bench):
-            t0 = time.perf_counter()
-            if name == "proagent":
-                ds = DATA_ROOT / "proagentbench" / f"stream_{args.n_tasks}.json"
-                if not ds.is_file():
-                    raise SystemExit(f"Missing {ds}. Run `fetch --bench proagent` first.")
-                res = evaluate_proagentbench(
-                    ds,
-                    work_dir=tmp / "proagent",
-                    mode=args.mode,
-                    max_checkpoints=args.max_tasks,
-                    with_repl=not args.no_repl,
-                    budget=args.budget,
-                    kv_mode=args.kv_mode,
-                    memory_cap_mb=args.memory_cap_mb,
-                )
-                (out_dir / "proagent.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-                summary["results"]["proagent"] = {
-                    "when_to_assist": res["when_to_assist"],
-                    "how_to_assist": res["how_to_assist"],
-                    "elapsed_s": round(time.perf_counter() - t0, 2),
-                }
-                print(
-                    f"[proagent] F1={res['when_to_assist']['f1']} P={res['when_to_assist']['precision']} "
-                    f"R={res['when_to_assist']['recall']} FA={res['when_to_assist']['false_alarm']} "
-                    f"({time.perf_counter() - t0:.2f}s)"
-                )
-
-            elif name == "emem":
-                emem_root = DATA_ROOT / "emembench_crafter"
-                if not (emem_root / "manifest.json").is_file():
-                    build_emem_crafter_200(steps_per_seed=args.crafter_steps, target_n=args.n_tasks, save_frames=not args.no_frames)
-                res = evaluate_emem_crafter(
-                    emem_root,
-                    work_dir=tmp / "emem",
-                    mode=args.mode,
-                    max_questions=args.max_tasks,
-                    with_vision=args.with_vision,
-                    with_repl=not args.no_repl,
-                    budget=args.budget,
-                    kv_mode=args.kv_mode,
-                    memory_cap_mb=args.memory_cap_mb,
-                )
-                (out_dir / "emem.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-                summary["results"]["emem"] = {
-                    "total_questions": res["total_questions"],
-                    "overall_acc": res["overall_acc"],
-                    "overall_f1": res["overall_f1"],
-                    "by_category": res["by_category"],
-                    "elapsed_s": round(time.perf_counter() - t0, 2),
-                }
-                print(
-                    f"[emem]     N={res['total_questions']} Acc={res['overall_acc']} F1={res['overall_f1']} "
-                    f"({time.perf_counter() - t0:.2f}s)"
-                )
-
-            elif name == "vending":
-                seeds = [42, 43, 44] if args.mode == "mock" else [42]
-                ep_results = [
-                    run_vending_with_agent(
-                        tmp / f"vending_s{s}",
-                        seed=s,
-                        max_days=args.vending_days,
-                        with_llm=(args.mode == "llm"),
-                        with_repl=not args.no_repl,
+    try:
+        with tempfile.TemporaryDirectory(prefix="macjarvis_stream_bench_") as tmp_s:
+            tmp = Path(tmp_s)
+            for name in _selected(args.bench):
+                t0 = time.perf_counter()
+                if name == "proagent":
+                    ds = DATA_ROOT / "proagentbench" / f"stream_{args.n_tasks}.json"
+                    if not ds.is_file():
+                        raise SystemExit(f"Missing {ds}. Run `fetch --bench proagent` first.")
+                    res = evaluate_proagentbench(
+                        ds,
+                        work_dir=tmp / "proagent",
+                        mode=args.mode,
+                        max_checkpoints=args.max_tasks,
+                        with_repl=with_repl,
+                        with_memory_tools=with_memory_tools,
+                        unbounded_kv=unbounded_kv,
                         budget=args.budget,
                         kv_mode=args.kv_mode,
                         memory_cap_mb=args.memory_cap_mb,
+                        llm=shared_llm,
                     )
-                    for s in seeds
-                ]
-                (out_dir / "vending.json").write_text(json.dumps(ep_results, indent=2), encoding="utf-8")
-                mean_nw = round(sum(r["final_net_worth"] for r in ep_results) / len(ep_results), 2)
-                mean_units = round(sum(r["total_units_sold"] for r in ep_results) / len(ep_results), 1)
-                summary["results"]["vending"] = {
-                    "episodes": len(ep_results),
-                    "mean_net_worth": mean_nw,
-                    "mean_units_sold": mean_units,
-                    "bankrupt_count": sum(1 for r in ep_results if r["bankrupt"]),
-                    "elapsed_s": round(time.perf_counter() - t0, 2),
-                }
-                print(
-                    f"[vending]  Episodes={len(ep_results)} MeanNetWorth=${mean_nw:.2f} "
-                    f"MeanUnits={mean_units} ({time.perf_counter() - t0:.2f}s)"
-                )
+                    (out_dir / "proagent.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+                    summary["results"]["proagent"] = {
+                        "ablation": res.get("ablation"),
+                        "when_to_assist": res["when_to_assist"],
+                        "how_to_assist": res["how_to_assist"],
+                        "horizon_drift": res["horizon_drift"],
+                        "memory_summary": res.get("memory_summary", {}),
+                        "elapsed_s": round(time.perf_counter() - t0, 2),
+                    }
+                    peak_gib = round(res.get("memory_summary", {}).get("peak_active_unified_mb", 0.0) / 1024.0, 2)
+                    print(
+                        f"[proagent] ({args.ablation}) F1={res['when_to_assist']['f1']} P={res['when_to_assist']['precision']} "
+                        f"R={res['when_to_assist']['recall']} FA={res['when_to_assist']['false_alarm']} "
+                        f"AUC={res['when_to_assist'].get('roc_auc')} Sim={res['how_to_assist']['mean_token_cosine_on_tp']} "
+                        f"PeakRAM={peak_gib}GiB ({time.perf_counter() - t0:.2f}s)",
+                        flush=True,
+                    )
+
+                elif name == "emem":
+                    emem_root = DATA_ROOT / "emembench_crafter"
+                    if not (emem_root / "manifest.json").is_file():
+                        build_emem_crafter_200(steps_per_seed=args.crafter_steps, target_n=args.n_tasks, save_frames=not args.no_frames)
+                    res = evaluate_emem_crafter(
+                        emem_root,
+                        work_dir=tmp / "emem",
+                        mode=args.mode,
+                        max_questions=args.max_tasks,
+                        with_vision=args.with_vision,
+                        with_repl=with_repl,
+                        with_memory_tools=with_memory_tools,
+                        unbounded_kv=unbounded_kv,
+                        budget=args.budget,
+                        kv_mode=args.kv_mode,
+                        memory_cap_mb=args.memory_cap_mb,
+                        llm=shared_llm,
+                    )
+                    (out_dir / "emem.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+                    summary["results"]["emem"] = {
+                        "ablation": res.get("ablation"),
+                        "total_questions": res["total_questions"],
+                        "overall_acc": res["overall_acc"],
+                        "overall_f1": res["overall_f1"],
+                        "by_category": res["by_category"],
+                        "memory_summary": res.get("memory_summary", {}),
+                        "elapsed_s": round(time.perf_counter() - t0, 2),
+                    }
+                    peak_gib = round(res.get("memory_summary", {}).get("peak_active_unified_mb", 0.0) / 1024.0, 2)
+                    print(
+                        f"[emem]     ({args.ablation}) N={res['total_questions']} Acc={res['overall_acc']} F1={res['overall_f1']} "
+                        f"PeakRAM={peak_gib}GiB ({time.perf_counter() - t0:.2f}s)",
+                        flush=True,
+                    )
+
+                elif name == "vending":
+                    seeds = [42, 43, 44] if args.mode == "mock" else [42]
+                    ep_results = [
+                        run_vending_with_agent(
+                            tmp / f"vending_s{s}",
+                            seed=s,
+                            max_days=args.vending_days,
+                            with_llm=(args.mode == "llm"),
+                            with_repl=with_repl,
+                            with_memory_tools=with_memory_tools,
+                            unbounded_kv=unbounded_kv,
+                            budget=args.budget,
+                            kv_mode=args.kv_mode,
+                            memory_cap_mb=args.memory_cap_mb,
+                            llm=shared_llm,
+                        )
+                        for s in seeds
+                    ]
+                    (out_dir / "vending.json").write_text(json.dumps(ep_results, indent=2), encoding="utf-8")
+                    mean_nw = round(sum(r["final_net_worth"] for r in ep_results) / len(ep_results), 2)
+                    mean_units = round(sum(r["total_units_sold"] for r in ep_results) / len(ep_results), 1)
+                    v_mem = ep_results[0].get("memory_summary", {}) if ep_results else {}
+                    summary["results"]["vending"] = {
+                        "ablation": args.ablation,
+                        "episodes": len(ep_results),
+                        "days": args.vending_days,
+                        "mean_net_worth": mean_nw,
+                        "mean_units_sold": mean_units,
+                        "bankrupt_count": sum(1 for r in ep_results if r["bankrupt"]),
+                        "memory_summary": v_mem,
+                        "elapsed_s": round(time.perf_counter() - t0, 2),
+                    }
+                    peak_gib = round(v_mem.get("peak_active_unified_mb", 0.0) / 1024.0, 2)
+                    print(
+                        f"[vending]  ({args.ablation}) Episodes={len(ep_results)} Days={args.vending_days} "
+                        f"MeanNetWorth=${mean_nw:.2f} MeanUnits={mean_units} PeakRAM={peak_gib}GiB ({time.perf_counter() - t0:.2f}s)",
+                        flush=True,
+                    )
+    finally:
+        if shared_llm is not None:
+            del shared_llm
+            gc.collect()
+            try:
+                import mlx.core as mx
+
+                mx.clear_cache()
+            except Exception:
+                pass
 
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(f"\nSaved suite summary -> {out_dir / 'summary.json'}")
+    print(f"\nSaved suite summary -> {out_dir / 'summary.json'}", flush=True)
 
 
 def main() -> None:
@@ -212,10 +278,12 @@ def main() -> None:
     p_eval = sub.add_parser("eval", help="Evaluate mock/heuristic or real MacJarvisAgent on the suite.")
     p_eval.add_argument("--bench", choices=("proagent", "emem", "vending", "all"), default="all")
     p_eval.add_argument("--mode", choices=("mock", "llm"), default="mock")
+    p_eval.add_argument("--ablation", choices=("react_unbounded", "kv_only", "no_repl", "full"), default="full")
+    p_eval.add_argument("--model", type=str, default="mlx-community/Qwen3.5-4B-MLX-4bit")
     p_eval.add_argument("--n-tasks", type=int, default=200)
     p_eval.add_argument("--max-tasks", type=int, default=None)
     p_eval.add_argument("--crafter-steps", type=int, default=500)
-    p_eval.add_argument("--vending-days", type=int, default=200)
+    p_eval.add_argument("--vending-days", type=int, default=50)
     p_eval.add_argument("--budget", type=int, default=16384)
     p_eval.add_argument("--kv-mode", choices=("bf16", "q8", "q4"), default="q8")
     p_eval.add_argument("--memory-cap-mb", type=float, default=16.0)
