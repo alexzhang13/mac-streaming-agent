@@ -11,7 +11,7 @@ on local `Qwen3.5-4B-MLX-4bit` (`HF_HUB_OFFLINE=1`, `256 MB` MLX cache cap, ~2.8
     A minimal Recursive Language Model (RLM) sandboxed Python REPL (~40 lines):
       - `context` holds the full 256K-token document (never stuffed into a 256K KV cache).
       - `classify_lines(lines)` invokes local `Qwen3.5-4B` (`sub_lm`) in 50-line batches
-        with persistent per-line memoization (mirroring MacJarvis's history store H).
+        with persistent per-line memoization (mirroring TinyJarvis's history store H).
       - For every question, `Qwen3.5-4B` generates Python code that filters (if a user
         subset is requested), calls `classify_lines(...)`, computes exact counts/comparisons,
         and sets `FINAL_ANSWER`.

@@ -25,7 +25,7 @@ private let kSidebarPages: [FakePage] = [
 @MainActor
 final class WorkspaceModel: ObservableObject {
     @Published var activePage: String = "Architecture Notes"
-    @Published var heading: String = "MacJarvis Design Notes"
+    @Published var heading: String = "TinyJarvis Design Notes"
     @Published var displayedText: String = ""
     @Published var statusBadge: String = "Typing..."
     @Published var elapsedSeconds: Double = 0.0

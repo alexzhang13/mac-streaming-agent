@@ -154,7 +154,7 @@ final class HudStore: ObservableObject {
             return cliMemoryURL
         }
         return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".macjarvis/memory")
+            .appendingPathComponent(".tinyjarvis/memory")
     }
 
     var filteredContextFiles: [ContextFileItem] {

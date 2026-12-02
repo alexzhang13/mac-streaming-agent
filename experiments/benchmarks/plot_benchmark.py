@@ -77,7 +77,7 @@ def plot_bench1_adaptive_vs_static() -> None:
     x = np.arange(len(labels))
     w = 0.35
     b1 = ax.bar(x - w / 2, stat_pct, w, color=C_RED, alpha=0.9, label="Static Agent (Unthrottled)")
-    b2 = ax.bar(x + w / 2, adap_pct, w, color=C_TEAL, alpha=0.95, label="Adaptive MacJarvis (S0–S4)")
+    b2 = ax.bar(x + w / 2, adap_pct, w, color=C_TEAL, alpha=0.95, label="Adaptive TinyJarvis (S0–S4)")
     ax.axhline(0.0, color="#333", lw=0.9)
     for bar in list(b1) + list(b2):
         h = bar.get_height()
@@ -95,7 +95,7 @@ def plot_bench1_adaptive_vs_static() -> None:
 
     # Panel B: Power Breakdown (System, CPU, GPU, MemBus) + Peak Temp & Energy
     ax = fig.add_subplot(gs[0, 1])
-    arms = [("Solo\n(No Agent)", solo), ("Static\nAgent", stat), ("Adaptive\nMacJarvis", adap)]
+    arms = [("Solo\n(No Agent)", solo), ("Static\nAgent", stat), ("Adaptive\nTinyJarvis", adap)]
     xa = np.arange(len(arms))
     w2 = 0.20
     sys_w = [a["mean_system_power_w"] for _, a in arms]

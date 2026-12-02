@@ -1,6 +1,6 @@
 """Zero-root Apple Silicon hardware telemetry and self-calibration.
 
-Exposes the five core host metrics used by MacJarvis's adaptive policy and debug HUD:
+Exposes the five core host metrics used by TinyJarvis's adaptive policy and debug HUD:
   1. Power      — total system watts (AppleSMC PSTR) + GPU watts (IOReport)
   2. Memory     — Activity Monitor used/total GiB, compression & swap-out MB/s, pressure
   3. Bandwidth  — DRAM + Memory Controller/Fabric watts (IOReport) + GPU active % & P-state

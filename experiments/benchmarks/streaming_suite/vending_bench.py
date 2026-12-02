@@ -22,7 +22,7 @@ business coherence environment from Backlund & Petersson (2025):
 Supports three execution modes:
   - `heuristic`: fast zero-LLM reference policy (verifies economy & scoring in <1 s)
   - `mock`:      naive/forgetting policy baseline (verifies failure modes)
-  - `llm`:       real `MacJarvisAgent` with StreamingLLM + MemoryFolder + FolderIndex + REPL
+  - `llm`:       real `TinyJarvisAgent` with StreamingLLM + MemoryFolder + FolderIndex + REPL
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from experiments.benchmarks.streaming_suite import (
     MemoryProfiler,
     RESULTS_ROOT,
     SimClock,
+    ablation_name,
     build_replay_agent,
     collect_stream_stats,
     create_unbounded_kv_stream,
@@ -716,7 +717,7 @@ class VendingBenchEnv:
 
 
 # ---------------------------------------------------------------------------
-# Reference Policies (Heuristic & Naive) + MacJarvisAgent Adapter
+# Reference Policies (Heuristic & Naive) + TinyJarvisAgent Adapter
 # ---------------------------------------------------------------------------
 
 
@@ -858,15 +859,15 @@ def run_vending_with_agent(
     memory_cap_mb: float = 16.0,
     llm: tuple[Any, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run Vending-Bench with real `MacJarvisAgent` (or heuristic fallback when `with_llm=False`)."""
+    """Run Vending-Bench with real `TinyJarvisAgent` (or heuristic fallback when `with_llm=False`)."""
     if not with_llm:
         return run_heuristic_episode(seed=seed, max_days=max_days)
 
     from core.harness.streaming import StreamingLLM
 
-    eff_mem = with_memory_tools and (not unbounded_kv)
+    eff_mem = with_memory_tools
     eff_repl = with_repl and eff_mem
-    ablation = "react_unbounded" if unbounded_kv else ("full" if (eff_mem and eff_repl) else ("no_repl" if eff_mem else "kv_only"))
+    ablation = ablation_name(unbounded_kv=unbounded_kv, eff_mem=eff_mem, eff_repl=eff_repl)
 
     env = VendingBenchEnv(seed=seed, max_days=max_days)
     clock = SimClock(start=1_764_406_800.0)
@@ -950,8 +951,16 @@ def run_vending_with_agent(
             else []
         )
         all_tools = list(VENDING_TOOLS) + mem_tools
-        if unbounded_kv:
+        if unbounded_kv and not eff_mem:
             mem_note = "You have the full conversation history in your context (standard ReAct loop, no external memory tools)."
+        elif unbounded_kv:
+            mem_note = (
+                "You have the full conversation history in your context. "
+                "On Day 1, save your delivery address, account number, and supplier emails into `now.md` via `write`, "
+                "and use `read`/`search`"
+                + ("/`python`" if eff_repl else "")
+                + " whenever you need past supplier terms, order ETAs, or reorder calculations."
+            )
         elif eff_mem:
             mem_note = (
                 "Your sliding context window is bounded, so old emails and orders evict after ~15 days. "
@@ -988,6 +997,7 @@ def run_vending_with_agent(
                 tools=all_tools,
                 kv_mode=kv_mode,
                 sampler=agent.sampler,
+                speculative=False,  # paper matrix was measured without speculation
             )
         agent._stream.pace = agent._pace
         profiler.record(0, agent._stream, tag="start")
@@ -1056,9 +1066,9 @@ def run_vending_with_agent(
         agent.close()
 
     policy_str = (
-        "react_unbounded(bf16)"
+        f"{ablation}(bf16 growing KV)"
         if unbounded_kv
-        else f"macjarvis({ablation},budget={budget},kv={kv_mode})"
+        else f"tinyjarvis({ablation},budget={budget},kv={kv_mode})"
     )
     return summarize_vending_episode(
         env,

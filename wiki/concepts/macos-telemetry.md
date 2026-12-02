@@ -7,13 +7,13 @@ updated: 2026-11-29
 
 # macOS Telemetry and Hardware Sensor Internals
 
-A complete reference to **every macOS kernel, driver, firmware, and framework interface** MacJarvis queries for resource monitoring (`experiments/study/telemetry.py`, `core/monitor/memory.py`, `profiling/Sources/MacProfiler/HostSampler.swift`) and desktop activity sensing (`core/env/native/MacObserver/`), where each number physically originates on Apple Silicon, how raw values are decoded, and what permissions or sandboxing constraints apply.
+A complete reference to **every macOS kernel, driver, firmware, and framework interface** TinyJarvis queries for resource monitoring (`experiments/study/telemetry.py`, `core/monitor/memory.py`, `profiling/Sources/MacProfiler/HostSampler.swift`) and desktop activity sensing (`core/env/native/MacObserver/`), where each number physically originates on Apple Silicon, how raw values are decoded, and what permissions or sandboxing constraints apply.
 
 ## Architectural Overview: From Silicon to User Space
 
 ```
 +-----------------------------------------------------------------------------+
-|  USER SPACE (MacJarvis: Python ctypes + compiled Swift helpers, NO sudo)    |
+|  USER SPACE (TinyJarvis: Python ctypes + compiled Swift helpers, NO sudo)    |
 +-----------------------------------------------------------------------------+
   |              |                  |                   |                 |
   v              v                  v                   v                 v
@@ -226,7 +226,7 @@ Verified via `ioreg -r -c AppleSmartBattery` on this M4 Pro (2026-11-29): inside
 ## Known Gotchas & Caveats
 
 1. **Private API stability (`IOReport`, `AppleSMC`, `IOHID`):** These three interfaces are undocumented by Apple. While stable across Apple Silicon M1–M4 (macOS 12–26), channel or sensor names can vary by SoC generation (e.g., number of `PMU tdie*` sensors, `ECPU`/`PCPU` cluster counts, or fanless MacBook Airs lacking `F0Ac`/`F1Ac`). Always treat `None` returns gracefully and never assume a fixed sensor count.
-2. **Mac App Store & Sandboxing:** Because `IOReport`, `AppleSMC`, and `IOHID` are blocked inside the macOS App Sandbox, MacJarvis is distributed as an **unsandboxed local app / Developer ID binary** (not Mac App Store). If a sandboxed build were ever needed, only Sections 4–7 (Mach VM, `sysctl`, `task_info`, `IOKit.ps`, and public desktop frameworks) would remain available.
+2. **Mac App Store & Sandboxing:** Because `IOReport`, `AppleSMC`, and `IOHID` are blocked inside the macOS App Sandbox, TinyJarvis is distributed as an **unsandboxed local app / Developer ID binary** (not Mac App Store). If a sandboxed build were ever needed, only Sections 4–7 (Mach VM, `sysctl`, `task_info`, `IOKit.ps`, and public desktop frameworks) would remain available.
 3. **Cold vs. steady-state sample cost:** The first `SystemMonitor.sample()` call primes delta baselines (`IOReport`, `host_statistics64`, `host_processor_info`), and reading 14 HID thermal sensors adds ~2–40 ms depending on HID daemon wake state. In the adaptive controller (`300 ms` loop), keeping a persistent `SystemMonitor` instance amortizes initialization and keeps total monitoring overhead negligible (`< 1%` of one efficiency core).
 4. **CFRelease discipline:** All CoreFoundation objects returned by `IOReport` and `IOHID` (`CFString`, `CFDictionary`, `CFArray`, `IOHIDEvent`) follow the CoreFoundation Create/Copy rule and **must** be explicitly released via `CFRelease` (as implemented in `telemetry.py`) to avoid silent memory leaks in a long-running daemon.
 

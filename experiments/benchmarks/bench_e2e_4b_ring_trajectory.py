@@ -108,7 +108,7 @@ def _run_worker(mode: str, budget: int, decode_steps: int, pre_wrap_gap: int, ou
     vision_weight_bytes = _parameter_bytes(model.vision_tower)
     weights_read_mb = llm_weight_bytes / (1024**2)
 
-    # Real compact MacJarvis system prompt + memory layout + vision-enabled tool schemas
+    # Real compact TinyJarvis system prompt + memory layout + vision-enabled tool schemas
     sys_prompt = (
         (ROOT / "core" / "prompts" / "agent.md").read_text().strip()
         + "\n\n"
@@ -135,7 +135,7 @@ def _run_worker(mode: str, budget: int, decode_steps: int, pre_wrap_gap: int, ou
     mx.reset_peak_memory()
     if SAMPLE_IMAGE.exists():
         stream.feed(
-            "Initial desktop capture: reviewing MacJarvis benchmark figure and kernel latency.",
+            "Initial desktop capture: reviewing TinyJarvis benchmark figure and kernel latency.",
             images=[str(SAMPLE_IMAGE)],
         )
     else:
@@ -143,7 +143,7 @@ def _run_worker(mode: str, budget: int, decode_steps: int, pre_wrap_gap: int, ou
 
         synth = np.full((384, 640, 3), 48, dtype=np.uint8)
         stream.feed(
-            "Initial desktop capture: reviewing MacJarvis benchmark figure and kernel latency.",
+            "Initial desktop capture: reviewing TinyJarvis benchmark figure and kernel latency.",
             images=[synth],
         )
     mx.synchronize()

@@ -22,7 +22,7 @@ From the [proposal](../sources/tinyml-project-proposal.md).
 
 From the user (2026-11-26, 2026-11-29).
 
-- The main goal is **MacJarvis**: an always-on background assistant with infinite context via StreamingLLM plus background retrieval over its **true history \(\mathcal{H}\)** via **RLM** (a sandboxed Python REPL with access to a sub-agent tool as a function + a RAG index). (user, 2026-11-29)
+- The main goal is **TinyJarvis**: an always-on background assistant with infinite context via StreamingLLM plus background retrieval over its **true history \(\mathcal{H}\)** via **RLM** (a sandboxed Python REPL with access to a sub-agent tool as a function + a RAG index). (user, 2026-11-29)
 - For full privacy, the agent is **never given web-based search tools**; it may recommend searches for the user to run online, never execute them itself. (user, 2026-11-29)
 - Its basic form tracks what the user has been doing over time, maintains a RAG-indexed chronological summary of work/history, and sends small notifications when it thinks the user is confused about something to help figure out what they are trying to do. (user, 2026-11-29)
 - For now the implemented harness is StreamingLLM as a simple back-and-forth chatbot with the system prompt `You are a chatbot.`

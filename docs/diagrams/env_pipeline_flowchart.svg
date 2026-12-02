@@ -17,7 +17,7 @@
   </marker>
 </defs>
 <rect width='1360' height='820' fill='#f8fafc'/>
-<text x='72' y='38' fill='#0f172a' font-size='21' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>MacJarvis Environment Pipeline — Local Screen Sensing to StreamingLLM &amp; RAG/RLM</text>
+<text x='72' y='38' fill='#0f172a' font-size='21' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>TinyJarvis Environment Pipeline — Local Screen Sensing to StreamingLLM &amp; RAG/RLM</text>
 <text x='72' y='59' fill='#64748b' font-size='12.5' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>100% local on Apple Silicon  •  Graceful TCC degradation  •  Perceptual dHash gating  •  Bounded memory &amp; token rate</text>
 <rect x='72' y='76' width='1260' height='198' rx='14' fill='#eff6ff' stroke='#bfdbfe' stroke-width='1.2'/>
 <text x='88' y='99' fill='#1d4ed8' font-size='11.5' font-weight='700' letter-spacing='0.4' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>STAGE 1  —  NATIVE MACOS SENSING  (Swift MacObserver --daemon, ~4 MB idle / ~125–230 MB Vision OCR)</text>

@@ -103,7 +103,7 @@ def _build_main_stream_and_memory(model, tokenizer, mem_dir: Path) -> tuple[Stre
     folder = MemoryFolder(mem_dir)
     index = FolderIndex(folder, mem_dir.parent / "memory.index.db")
     sys_p = (
-        "You are MacJarvis, a precise local assistant. Answer concisely in 1 sentence using only "
+        "You are TinyJarvis, a precise local assistant. Answer concisely in 1 sentence using only "
         "what is in your context. If you cannot see the information, say 'Not in my current window.'"
     )
     stream = StreamingLLM(model, tokenizer, sys_p, budget=12288, sampler=_GREEDY)

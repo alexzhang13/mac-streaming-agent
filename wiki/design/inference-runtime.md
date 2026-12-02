@@ -52,6 +52,17 @@ Checked in mlx-lm 0.32.2, by reading it and running it:
 - mlx-lm has a `RotatingKVCache` that keeps a fixed number of initial tokens and a window of recent ones. It was listed below as unverified. We do not use it. `make_prompt_cache` ignores `max_kv_size` when the model defines its own `make_cache`, which Qwen3.5 does, and the cache keeps stream positions. See [StreamingLLM](../concepts/streaming-llm.md).
 - MLX exposes a buffer-cache limit, `mx.clear_cache`, and counters for active, cached, and peak memory. Also listed below as unverified before. The memory limit (`mx.set_memory_limit`) has not been tried.
 
+### Chunk prefill on the M5 neural accelerators (measured 2026-11-30)
+
+On GPUs with neural accelerators (`applegpu_g17`+, the M5), `RingSinkCache.attend` runs chunk prefill (L > 1) through `core/harness/ring_prefill.py`. The kernel reads the bf16 or Q8 ring in place, so it never materializes the logical ring or re-RoPEs it. Q4 rings, explicit masks, and older GPUs keep the old path, and `TINYJARVIS_NAX_PREFILL=0` disables the kernel.
+
+On a 16K ring, per full-attention layer:
+- latency is 1.2–2.9× lower (bf16) and 2.1–9.7× lower (Q8) for L ≤ 256;
+- transient memory is 5–8 MiB instead of 73–394 MiB;
+- projected Qwen3.5-4B ingest is 1.1–3.4× faster.
+
+At L = 512 MLX's own NAX attention is faster; the harness never feeds chunks that long. Details and rejected designs: [M5 neural-accelerator kernels](../experiments/m5-nax-kernels.md).
+
 ### Baseline kernel audit & roofline on M4 Pro (checked 2026-11-29)
 
 Audited directly from the installed stack (`mlx 0.32.5`, `mlx-lm 0.32.2`, `mlx.metallib`), `Qwen3.5-4B-MLX-4bit` `config.json` + `model.safetensors` header, `mx.device_info()`, and published Apple Silicon benchmarks (no model weights loaded during this audit):

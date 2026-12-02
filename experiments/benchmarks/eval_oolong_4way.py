@@ -5,11 +5,11 @@ under identical offline, greedy, memory-capped (`256 MB` MLX cache), subprocess-
 conditions with high-frequency (4 Hz) Apple Silicon hardware telemetry:
 
   1. `base_model`:    Base Qwen3.5-4B (`StreamingLLM(budget=16384)`), no memory folder, no tools, no REPL.
-  2. `agent_no_repl`: Real `MacJarvisAgent(with_repl=False, budget=16384)` — MemoryFolder + FolderIndex
+  2. `agent_no_repl`: Real `TinyJarvisAgent(with_repl=False, budget=16384)` — MemoryFolder + FolderIndex
                       (BM25 + dense embeddings) + `search`/`read` tools, NO `python` REPL.
   3. `rlm`:           Pure stateless RLM (`StreamingLLM(budget=4096)` per Q, no memory/RAG) + macOS
                       Seatbelt `SandboxedRepl` (`CONTEXT_DIR` RO) + batched `subagents()` (`B=4`).
-  4. `agent_full`:    Real `MacJarvisAgent(with_repl=True, budget=16384, kv_pool_policy="auto", pool_mb=512)`
+  4. `agent_full`:    Real `TinyJarvisAgent(with_repl=True, budget=16384, kv_pool_policy="auto", pool_mb=512)`
                       — MemoryFolder + FolderIndex + 16K stream + Seatbelt `SandboxedRepl` (`CONTEXT_DIR` RO)
                       + batched `subagents()` governed by `GlobalKVPool("auto")`.
 
@@ -317,7 +317,7 @@ def run_base_model(model, tokenizer, ctx_text: str, questions: list[dict], score
     rec.set_phase("ingest")
     t_ing0 = time.perf_counter()
     # Stream the last ~720 lines (~20K tokens) through the 16K SinkCache window -> genuine streaming eviction
-    # while matching MacJarvisAgent's exact 16,384-token window ceiling and keeping RAM ~3.5 GB.
+    # while matching TinyJarvisAgent's exact 16,384-token window ceiling and keeping RAM ~3.5 GB.
     all_lines = ctx_text.splitlines()
     header = "\n".join([l for l in all_lines[:8] if " || Instance: " not in l])
     data_lines = [l for l in all_lines if " || Instance: " in l]
@@ -379,11 +379,11 @@ def run_base_model(model, tokenizer, ctx_text: str, questions: list[dict], score
 
 
 # ---------------------------------------------------------------------------
-# System 2: Our Agent WITHOUT REPL (`MacJarvisAgent(with_repl=False)`)
+# System 2: Our Agent WITHOUT REPL (`TinyJarvisAgent(with_repl=False)`)
 # ---------------------------------------------------------------------------
 
 def _populate_memory_folder(folder, ctx_text: str, *, base_ts: float = 1_700_000_000.0) -> list[str]:
-    """Ingest full 256K OOLONG document into MacJarvis MemoryFolder `log/` in ~60-line observations."""
+    """Ingest full 256K OOLONG document into TinyJarvis MemoryFolder `log/` in ~60-line observations."""
     data_lines = [l for l in ctx_text.splitlines() if " || Instance: " in l]
     obs_list = []
     chunk_sz = 60
@@ -400,7 +400,7 @@ def run_agent_no_repl(model, tokenizer, ctx_text: str, questions: list[dict], sc
     import mlx.core as mx
     from mlx_lm.sample_utils import make_sampler
     from core.agent.environment import AgentEnvironment
-    from core.agent.loop import MacJarvisAgent
+    from core.agent.loop import TinyJarvisAgent
     from core.memory import MemoryFolder
 
     greedy = make_sampler(temp=0.0)
@@ -408,7 +408,7 @@ def run_agent_no_repl(model, tokenizer, ctx_text: str, questions: list[dict], sc
         root = Path(td)
         mem = MemoryFolder(root / "memory")
         env = AgentEnvironment(enable_screen=False, persist_history=False, memory=mem)
-        agent = MacJarvisAgent(
+        agent = TinyJarvisAgent(
             env,
             with_llm=True,
             with_repl=False,
@@ -641,14 +641,14 @@ def run_rlm(model, tokenizer, ctx_text: str, questions: list[dict], score_fn, re
 
 
 # ---------------------------------------------------------------------------
-# System 4: Our Full Agent (`MacJarvisAgent(with_repl=True, kv_pool_policy="auto")`)
+# System 4: Our Full Agent (`TinyJarvisAgent(with_repl=True, kv_pool_policy="auto")`)
 # ---------------------------------------------------------------------------
 
 def run_agent_full(model, tokenizer, ctx_text: str, questions: list[dict], score_fn, rec: TelemetryRecorder) -> dict[str, Any]:
     import mlx.core as mx
     from mlx_lm.sample_utils import make_sampler
     from core.agent.environment import AgentEnvironment
-    from core.agent.loop import MacJarvisAgent
+    from core.agent.loop import TinyJarvisAgent
     from core.memory import MemoryFolder
 
     greedy = make_sampler(temp=0.0)
@@ -661,7 +661,7 @@ def run_agent_full(model, tokenizer, ctx_text: str, questions: list[dict], score
         (ctx_dir / "classify.py").write_text(CLASSIFY_MODULE_SRC, encoding="utf-8")
 
         env = AgentEnvironment(enable_screen=False, persist_history=False, memory=mem)
-        agent = MacJarvisAgent(
+        agent = TinyJarvisAgent(
             env,
             with_llm=True,
             with_repl=True,

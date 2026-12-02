@@ -2,15 +2,15 @@
 import PackageDescription
 
 let package = Package(
-    name: "MacJarvisHUD",
+    name: "TinyJarvisHUD",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "MacJarvisHUD", targets: ["MacJarvisHUD"])
+        .executable(name: "TinyJarvisHUD", targets: ["TinyJarvisHUD"])
     ],
     targets: [
         .executableTarget(
-            name: "MacJarvisHUD",
-            path: "Sources/MacJarvisHUD",
+            name: "TinyJarvisHUD",
+            path: "Sources/TinyJarvisHUD",
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]

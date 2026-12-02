@@ -116,7 +116,7 @@ def main() -> int:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     greedy = make_sampler(temp=0.0)
 
-    print("=== MacJarvis Isolated Vision Benchmark (Qwen3.5-4B-MLX-4bit) ===")
+    print("=== TinyJarvis Isolated Vision Benchmark (Qwen3.5-4B-MLX-4bit) ===")
     fp_start = process_bytes()
     print(f"0. Baseline Python process footprint: {_mb(fp_start)} MiB")
 
@@ -283,7 +283,7 @@ def main() -> int:
         )
         stream.feed("Ready.")
         ctx0 = stream.context
-        # Typical MacJarvis compact [OBS] payload is capped at 1000 chars (~220 tokens)
+        # Typical TinyJarvis compact [OBS] payload is capped at 1000 chars (~220 tokens)
         ocr_prompt = (
             f"[OBS] App={live_info['app_name']} Title={live_info['window_title']}\n"
             f"OCR snippet:\n{ocr_text}\n"

@@ -1,6 +1,6 @@
 """Statistically rigorous N=20 randomized interleaved 8-layer kernel benchmark (8K, 16K, 32K).
 
-Evaluates the 4 canonical MacJarvis KV methods on Apple Silicon (Qwen3.5-4B 8-layer geometry:
+Evaluates the 4 canonical TinyJarvis KV methods on Apple Silicon (Qwen3.5-4B 8-layer geometry:
 H_q=16, H_kv=4, D=256, NeoX partial RoPE dims=64, theta=1e7):
   1. Dynamic Sink (BF16) : Stock MLX full attention block (q_norm, k_norm, RoPE, fast.sdpa, gate)
   2. Ring KV (BF16)      : Pre-allocated fixed-budget ring + Slim-Register Fused Ring-FA v3 (BF16)

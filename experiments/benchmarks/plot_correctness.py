@@ -47,7 +47,7 @@ def main() -> None:
 
     a1 = archs["A1_streaming_alone"]
     a2 = archs["A2_naive_bm25_rag"]
-    a3 = archs["A3_macjarvis_chrono_rag"]
+    a3 = archs["A3_tinyjarvis_chrono_rag"]
 
     fig, axes = plt.subplots(1, 2, figsize=(13.6, 5.2), gridspec_kw={"width_ratios": [1.45, 1.05]})
     fig.subplots_adjust(top=0.76, bottom=0.15, left=0.055, right=0.985, wspace=0.28)
@@ -80,7 +80,7 @@ def main() -> None:
     w = 0.26
     b1 = ax.bar(x - w, v1, w, color=C_RED, alpha=0.88, label=f"A1: StreamingLLM Alone ({a1['overall_accuracy_pct']:.0f}%)")
     b2 = ax.bar(x, v2, w, color=C_ORANGE, alpha=0.92, label=f"A2: + Naive BM25 RAG ({a2['overall_accuracy_pct']:.0f}%)")
-    b3 = ax.bar(x + w, v3, w, color=C_TEAL, alpha=0.95, label=f"A3: MacJarvis Chrono RAG + Timeline ({a3['overall_accuracy_pct']:.0f}%)")
+    b3 = ax.bar(x + w, v3, w, color=C_TEAL, alpha=0.95, label=f"A3: TinyJarvis Chrono RAG + Timeline ({a3['overall_accuracy_pct']:.0f}%)")
 
     for bars in (b1, b2, b3):
         for bar in bars:
@@ -100,7 +100,7 @@ def main() -> None:
     summary_items = [
         ("A1: StreamingLLM\nAlone (4K)", a1["overall_accuracy_pct"], C_RED, f"{a1['correct']}/{a1['total']} | no RAG"),
         ("A2: + Naive\nBM25 RAG", a2["overall_accuracy_pct"], C_ORANGE, f"{a2['correct']}/{a2['total']} | {a2['mean_rag_ms']:.2f} ms RAG"),
-        ("A3: MacJarvis\n(Chrono+Timeline)", a3["overall_accuracy_pct"], C_TEAL, f"{a3['correct']}/{a3['total']} | {a3['mean_rag_ms']:.2f} ms RAG"),
+        ("A3: TinyJarvis\n(Chrono+Timeline)", a3["overall_accuracy_pct"], C_TEAL, f"{a3['correct']}/{a3['total']} | {a3['mean_rag_ms']:.2f} ms RAG"),
     ]
     if p2 is not None:
         summary_items.append(

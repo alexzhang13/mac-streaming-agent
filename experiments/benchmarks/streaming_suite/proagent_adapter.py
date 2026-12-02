@@ -5,7 +5,7 @@ Downloads a compact, stratified 200-checkpoint subset from Hugging Face
 screenshots) while preserving FULL continuous chronological event streams per participant.
 
 Strictly causal protocol:
-  - For each participant, events are streamed strictly in timestamp order into `MacJarvisAgent`.
+  - For each participant, events are streamed strictly in timestamp order into `TinyJarvisAgent`.
   - At each of the 200 evaluation checkpoints (100 real pre-`is_llm_event` positives + 100 hard
     negatives from active non-LLM desktop work, excluding trivial idle screens), the agent only
     sees history O_{1:t} (never t+1!).
@@ -34,6 +34,7 @@ from experiments.benchmarks.streaming_suite import (
     MemoryProfiler,
     ReplayEvent,
     SimClock,
+    ablation_name,
     build_replay_agent,
     collect_stream_stats,
     compute_binary_metrics,
@@ -358,7 +359,7 @@ def evaluate_proagentbench(
     memory_cap_mb: float = 16.0,
     llm: tuple[Any, Any] | None = None,
 ) -> dict[str, Any]:
-    """Replay ProAgentBench sessions strictly causally through `MacJarvisAgent` and score When + How."""
+    """Replay ProAgentBench sessions strictly causally through `TinyJarvisAgent` and score When + How."""
     path = dataset_path or (DATA_ROOT / "proagentbench" / "stream_200.json")
     data = json.loads(path.read_text(encoding="utf-8"))
     all_cps = data["checkpoints"]
@@ -377,9 +378,9 @@ def evaluate_proagentbench(
     }
     used_pids = sorted({c["participant_id"] for c in checkpoints})
 
-    eff_mem = with_memory_tools and (not unbounded_kv)
+    eff_mem = with_memory_tools
     eff_repl = with_repl and eff_mem
-    ablation = "react_unbounded" if unbounded_kv else ("full" if (eff_mem and eff_repl) else ("no_repl" if eff_mem else "kv_only"))
+    ablation = ablation_name(unbounded_kv=unbounded_kv, eff_mem=eff_mem, eff_repl=eff_repl)
 
     records: list[dict[str, Any]] = []
     session_stats: dict[str, Any] = {}

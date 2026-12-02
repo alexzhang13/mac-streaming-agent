@@ -68,7 +68,7 @@ A self-driving `FakeNotion` app ran a 28 s deep-work session across 4 pages with
 
 36 s mixed-workday trace on `FakeNotion` with concurrent `FG-MemBW` (`10–22 s`) and `FG-GPU` (`22–30 s`) bursts, followed by idle recovery (`30–36 s`):
 
-| Metric | Solo (No Agent) | Static Agent (Unthrottled + `rich` OCR) | Adaptive MacJarvis (`S0–S4` + dynamic `CaptureBudget`) | Value of Adaptive Policy |
+| Metric | Solo (No Agent) | Static Agent (Unthrottled + `rich` OCR) | Adaptive TinyJarvis (`S0–S4` + dynamic `CaptureBudget`) | Value of Adaptive Policy |
 | --- | ---: | ---: | ---: | --- |
 | `FG-MemBW` Mean Latency | 41.53 ms | 52.02 ms (`+25.3%`) | **43.12 ms (`+3.8%`)** | **−85% of latency overhead eliminated** |
 | `FG-MemBW` p99 Tail Latency | 43.56 ms | 59.44 ms (`+36.4%`) | **52.01 ms (`+19.4%`)** | **−47% of tail-latency spike cut** |
@@ -114,7 +114,7 @@ Long observation stream (`1K -> 16K` tokens) fed into `Qwen3.5-4B-MLX-4bit` with
 
 28 timestamped multi-app observations (`16,757` tokens — >4× the 4K `StreamingLLM` KV budget, ingested in `26.1 s` at flat `3,376 MB` OS footprint with 256 MB MLX cap) with 20 deterministic, auditable graded questions spanning the 5 **LongMemEval / RULER** axes (zero benchmark hints; blind 2-hop identifier expansion only):
 
-| Category (4 Qs each) | A1: StreamingLLM Alone (4K) | A2: + Naive BM25 RAG | A3: MacJarvis (Chrono RAG + 2-Hop + Timeline) |
+| Category (4 Qs each) | A1: StreamingLLM Alone (4K) | A2: + Naive BM25 RAG | A3: TinyJarvis (Chrono RAG + 2-Hop + Timeline) |
 | --- | ---: | ---: | ---: |
 | **Single-Fact Recall (Evicted)** | 0% (0/4) | 100% (4/4) | **100% (4/4)** |
 | **Knowledge Updates (Stale vs. New)** | 100% (4/4) *(recent window)* | **25% (1/4)** *(served stale values!)* | **100% (4/4)** |
@@ -201,7 +201,7 @@ Compared **Live `StreamingLLM` Alone (4K window)** vs. **Minimal RLM (Sandboxed 
 
 ## Benchmark G: Dynamic Global KV-Pool & Batched Depth-1 Sub-Agent Tradeoff Space
 
-**Implementation:** `core/harness/pool.py` (`GlobalKVPool`), `StreamingLLM.set_window_size()`, `MacJarvisAgent._subagents()` (`BatchGenerator` + per-step `_pace()`), `StrategySpec.max_subagent_parallel` (`S0=4`, `S1=2`, `S2–S4=0`), `SandboxedRepl(extra_read_only=...)` (`CONTEXT_DIR` kernel-enforced RO mount).  
+**Implementation:** `core/harness/pool.py` (`GlobalKVPool`), `StreamingLLM.set_window_size()`, `TinyJarvisAgent._subagents()` (`BatchGenerator` + per-step `_pace()`), `StrategySpec.max_subagent_parallel` (`S0=4`, `S1=2`, `S2–S4=0`), `SandboxedRepl(extra_read_only=...)` (`CONTEXT_DIR` kernel-enforced RO mount).  
 **Scripts:** `experiments/benchmarks/eval_kv_pool_tradeoffs.py`, `experiments/benchmarks/plot_kv_pool.py`  
 **Raw data:** `experiments/benchmarks/results/bench_g_kv_pool/summary.json`  
 **Figure:** `experiments/benchmarks/figures/fig_bench6_kv_pool_tradeoffs.png`
@@ -231,9 +231,9 @@ Measured on Apple M4 Pro (`24.0 GiB` RAM, AC power, `mlx-community/Qwen3.5-4B-ML
 | System | Official OOLONG Score | Breakdown (`CMP / LBL / NUM`) | Wall Time (`s` / `s/Q`) | Total Sys Energy (`kJ`) | SoC Active Energy (`kJ`: CPU+GPU+BW) | GPU Energy (`kJ`) | Mean / Peak RAM (`MB`) | Start / Mean / Peak Die Temp (`°C`) | Decode Speed (`Main / Sub / Overall tok/s`) |
 | --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: |
 | **`base_model`** *(16K Stream)* | 24.0% | `40% / 0% / 0%` | 58.7 s (`2.4`) | 4.87 kJ | 2.59 kJ | 1.92 kJ | 3,656 / 3,854 | `63.9 / 67.8 / 76.1` | `46.9 / — / 46.9` |
-| **`agent_no_repl`** *(MacJarvis w/o REPL)* | 16.0% | `27% / 0% / 0%` | 188.5 s (`7.5`) | 14.22 kJ | 7.39 kJ | 5.09 kJ | 3,647 / 4,027 | `66.8 / 70.4 / 79.5` | `54.4 / — / 54.4` |
+| **`agent_no_repl`** *(TinyJarvis w/o REPL)* | 16.0% | `27% / 0% / 0%` | 188.5 s (`7.5`) | 14.22 kJ | 7.39 kJ | 5.09 kJ | 3,647 / 4,027 | `66.8 / 70.4 / 79.5` | `54.4 / — / 54.4` |
 | **`rlm`** *(Stateless 4K + Seatbelt REPL + B=4)* | **64.1%** | `87% / 75% / 0.3%` | 219.1 s (`8.8`) | 18.69 kJ | 10.27 kJ | 6.32 kJ | 4,085 / 5,832 | `65.8 / 75.3 / 81.6` | `68.4 / 85.7 / 81.5` |
-| **`agent_full`** *(Full MacJarvis + `GlobalKVPool("auto")`)* | **56.1%** | `80% / 50% / 0.3%` | 284.8 s (`11.4`) | 22.19 kJ | 12.03 kJ | 7.47 kJ | 4,130 / 5,853 | `62.0 / 73.2 / 79.8` | `55.3 / 83.6 / 73.7` |
+| **`agent_full`** *(Full TinyJarvis + `GlobalKVPool("auto")`)* | **56.1%** | `80% / 50% / 0.3%` | 284.8 s (`11.4`) | 22.19 kJ | 12.03 kJ | 7.47 kJ | 4,130 / 5,853 | `62.0 / 73.2 / 79.8` | `55.3 / 83.6 / 73.7` |
 
 - **Why `agent_no_repl` (`16.0%`) loses even to `base_model` (`24.0%`):** On a global-aggregation benchmark across 6,374 lines, BM25+dense RAG (`search`/`read`) returns only top-5 chunks per step (`54` tool calls, `3.2×` slower, `2.86×` SoC energy vs. `base_model`) and still cannot aggregate counts globally.
 - **What the REPL + batched `subagents()` buys (`rlm` `64.1%`, `agent_full` `56.1%`):** **2.3–2.7× accuracy over `base_model`** and **3.5–4.0× over `agent_no_repl`**, achieving `93.3%` (`14/15`) on full-dataset pairwise comparisons and `100%` (`2/2`) on most/least labels (`1,685` vs `1,699` ground-truth count = `0.8%` error across 6,374 lines). Batched `B=4` `subagents()` lifted effective decode throughput to **`81.5 tok/s` (`rlm`)** and **`73.7 tok/s` (`agent_full`)** vs. `46.9 tok/s` single-stream `base_model`.

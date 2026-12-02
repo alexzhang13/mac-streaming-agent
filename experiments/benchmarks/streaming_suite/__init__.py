@@ -1,4 +1,4 @@
-"""Shared scoring, causality primitives, and MacJarvisAgent replay helpers for the
+"""Shared scoring, causality primitives, and TinyJarvisAgent replay helpers for the
 long-horizon streaming benchmark suite:
 
   1. ProAgentBench  (real desktop proactive monitoring: When + How to notify)
@@ -22,8 +22,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from core.agent import AgentEnvironment, MacJarvisAgent
-from core.env import Observation
+from experiments.benchmarks.streaming_suite import _env_compat
+
+ENV_SHIM_ACTIVE = _env_compat.install()  # replay-only `core.env` stand-in when the real package is missing
+
+from core.agent import AgentEnvironment, TinyJarvisAgent  # noqa: E402
+from core.env import Observation  # noqa: E402
 from core.memory import MemoryFolder
 
 DATA_ROOT = Path(__file__).resolve().parents[1] / "data"
@@ -360,12 +364,12 @@ def emem_eval_acc_and_f1(samples: list[dict[str, Any]]) -> tuple[float, float]:
 
 
 # ---------------------------------------------------------------------------
-# 3. Causal Replay Primitives for MacJarvisAgent
+# 3. Causal Replay Primitives for TinyJarvisAgent
 # ---------------------------------------------------------------------------
 
 
 class SimClock:
-    """Deterministic monotonic simulated clock passed into `MacJarvisAgent(clock=...)`."""
+    """Deterministic monotonic simulated clock passed into `TinyJarvisAgent(clock=...)`."""
 
     def __init__(self, start: float = 1_764_406_800.0):
         self.t = float(start)
@@ -544,8 +548,12 @@ def _stream_kv_bytes(stream: Any) -> int:
             return int(stream.cache_bytes)
         except Exception:
             pass
+    return _caches_bytes(getattr(stream, "cache", []) or [])
+
+
+def _caches_bytes(caches: Any) -> int:
     total = 0
-    for c in getattr(stream, "cache", []) or []:
+    for c in caches:
         if hasattr(c, "nbytes"):
             try:
                 total += int(c.nbytes)
@@ -560,6 +568,82 @@ def _stream_kv_bytes(stream: Any) -> int:
     return total
 
 
+def install_feed_timer(stream: Any, sink: list[list[float]], t0: float) -> None:
+    """Time every model step of `stream` (model call + `mx.eval`), excluding the agent's pacing sleeps.
+
+    Appends one row per forward chunk to `sink`: `[wall_s, context_before, n_tokens, ms, fed_before]`.
+    Rows with `n_tokens == 1` are decode steps, longer ones are prefill chunks. Same logic as
+    `StreamingLLM._feed`; only the timer is added, so it applies identically to every condition.
+    """
+    import types
+
+    import mlx.core as mx
+
+    from core.harness.streaming import RingSinkCache, SinkCache
+
+    if getattr(stream, "_feed_timer_installed", False):
+        return
+
+    def _timed_feed(self: Any, tokens: list[int], input_embeddings: Any = None) -> Any:
+        logits = None
+        for i in range(0, len(tokens), SinkCache.block):
+            chunk = tokens[i : i + SinkCache.block]
+            chunk_emb = input_embeddings[:, i : i + SinkCache.block, :] if input_embeddings is not None else None
+            t_start = time.perf_counter()
+            ctx_before, fed_before = int(self.context), int(self.fed)
+            for cache in self.windows:
+                cache.evict_for_space(len(chunk))
+            if len(chunk) == 1 and self.use_ring and self.windows:
+                w0 = self.windows[0]
+                if isinstance(w0, RingSinkCache) and w0.uses_specialized_metal:
+                    step_params = mx.array([w0.keep, w0.ring_start, w0.offset + 1, w0.write_pos], dtype=mx.int32)
+                    for cache in self.windows:
+                        cache._step_params = step_params
+            if chunk_emb is not None:
+                logits = self.model(mx.array([chunk]), cache=self.cache, input_embeddings=chunk_emb)[:, -1, :]
+            else:
+                logits = self.model(mx.array([chunk]), cache=self.cache)[:, -1, :]
+            mx.eval(logits, [c.state for c in self.cache])
+            dt_ms = (time.perf_counter() - t_start) * 1000.0
+            sink.append([round(t_start - t0, 3), ctx_before, len(chunk), round(dt_ms, 3), fed_before])
+            self.tokens += chunk
+            self.fed += len(chunk)
+            if self.pace:
+                self.pace(len(chunk))
+        return logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+
+    stream._feed = types.MethodType(_timed_feed, stream)
+    stream._feed_timer_installed = True
+
+
+def summarize_feed_timing(rows: list[list[float]], bucket_tokens: int = 8192) -> dict[str, Any]:
+    """Decode ms/token and prefill tok/s per context bucket, from `install_feed_timer` rows."""
+    import statistics
+
+    dec = [r for r in rows if r[2] == 1]
+    pre = [r for r in rows if r[2] > 1]
+    out: dict[str, Any] = {
+        "decode_tokens": len(dec),
+        "decode_s": round(sum(r[3] for r in dec) / 1000.0, 3),
+        "prefill_tokens": int(sum(r[2] for r in pre)),
+        "prefill_s": round(sum(r[3] for r in pre) / 1000.0, 3),
+    }
+    if dec:
+        ms = [r[3] for r in dec]
+        out["decode_ms_median"] = round(statistics.median(ms), 3)
+        out["decode_tok_s_median"] = round(1000.0 / statistics.median(ms), 2)
+    if pre and out["prefill_s"] > 0:
+        out["prefill_tok_s"] = round(out["prefill_tokens"] / out["prefill_s"], 1)
+    buckets: dict[int, list[float]] = defaultdict(list)
+    for r in dec:
+        buckets[int(r[1]) // bucket_tokens].append(r[3])
+    out["decode_by_context"] = [
+        {"ctx_lo": b * bucket_tokens, "n": len(v), "ms_median": round(statistics.median(v), 3)}
+        for b, v in sorted(buckets.items())
+    ]
+    return out
+
+
 class MemoryProfiler:
     """Samples OS Active Unified Memory + MLX active/peak + KV cache size over a streaming run."""
 
@@ -572,6 +656,13 @@ class MemoryProfiler:
 
     def record(self, step: int | float, stream: Any = None, *, tag: str = "") -> dict[str, Any]:
         mem = read_process_memory_mb()
+        try:  # peak MLX allocation since the previous sample (catches prefill transients between samples)
+            import mlx.core as mx
+
+            mem["mlx_interval_peak_mb"] = round(mx.get_peak_memory() / (1024.0 * 1024.0), 2)
+            mx.reset_peak_memory()
+        except Exception:
+            mem["mlx_interval_peak_mb"] = 0.0
         fed = int(getattr(stream, "fed", 0)) if stream is not None else 0
         ctx = int(getattr(stream, "context", 0)) if stream is not None else 0
         kv_mb = round(_stream_kv_bytes(stream) / (1024.0 * 1024.0), 2)
@@ -588,8 +679,11 @@ class MemoryProfiler:
         self.samples.append(pt)
         return pt
 
-    def check_safety(self, *, max_proc_gib: float = 11.5, max_host_gib: float = 20.5) -> bool:
+    def check_safety(self, *, max_proc_gib: float | None = None, max_host_gib: float | None = None) -> bool:
         """Return False (and record reason) if process or host RAM threatens to swap the Mac."""
+        # Defaults were set for the 24 GB M4 Pro; override per machine with env vars.
+        max_proc_gib = max_proc_gib or float(os.environ.get("TINYJARVIS_MAX_PROC_GIB", os.environ.get("MACJARVIS_MAX_PROC_GIB", "11.5")))
+        max_host_gib = max_host_gib or float(os.environ.get("TINYJARVIS_MAX_HOST_GIB", os.environ.get("MACJARVIS_MAX_HOST_GIB", "20.5")))
         mem = read_process_memory_mb()
         proc_gib = mem["active_unified_mb"] / 1024.0
         if proc_gib > max_proc_gib:
@@ -625,6 +719,7 @@ class MemoryProfiler:
             "peak_active_unified_mb": max(u),
             "delta_active_unified_mb": round(max(u) - u[0], 2),
             "peak_mlx_active_mb": max(ma),
+            "peak_mlx_interval_mb": max(s.get("mlx_interval_peak_mb", 0.0) for s in self.samples),
             "peak_kv_cache_mb": max(kv),
             "end_kv_cache_mb": kv[-1],
             "max_context_tokens": max(ctx),
@@ -665,7 +760,10 @@ def create_unbounded_kv_stream(
 
         @property
         def cache_bytes(self) -> int:
-            return _stream_kv_bytes(self)
+            return _caches_bytes(self.cache)
+
+        def save(self, path, tag: str = "") -> None:  # benchmark replay never persists the KV cache
+            return None
 
         def data_movement_stats(self) -> dict[str, float]:
             return {
@@ -727,8 +825,8 @@ def create_unbounded_kv_stream(
     )
 
 
-class RecordingAgent(MacJarvisAgent):
-    """`MacJarvisAgent` subclass that records every notification attempt & refusal for scoring,
+class RecordingAgent(TinyJarvisAgent):
+    """`TinyJarvisAgent` subclass that records every notification attempt & refusal for scoring,
     and optionally supports pure `kv_only` or `react_unbounded` (growing BF16 KVCache) ablations
     without touching `core/`.
     """
@@ -743,11 +841,47 @@ class RecordingAgent(MacJarvisAgent):
         self.with_memory_tools = bool(with_memory_tools)
         self.unbounded_kv = bool(unbounded_kv)
         self._kv_only_stream_ready = False
+        self.feed_timing: list[list[float]] = []
+        self._timing_t0 = time.perf_counter()
         super().__init__(*args, **kwargs)
         self.notification_attempts: list[dict[str, Any]] = []
 
+    def __setattr__(self, name: str, value: Any) -> None:
+        # Every stream this agent ever uses (its own, the ablation replacements, Vending's) gets the timer.
+        if name == "_stream" and value is not None and hasattr(value, "_feed") and "feed_timing" in self.__dict__:
+            install_feed_timer(value, self.feed_timing, self._timing_t0)
+        super().__setattr__(name, value)
+
+    def save_stream(self) -> None:
+        if self.unbounded_kv:  # a growing stock KV cache is never persisted in benchmark replay
+            return
+        super().save_stream()
+
     def _ensure_llm_loaded(self) -> None:
         super()._ensure_llm_loaded()
+        if (
+            self.unbounded_kv
+            and self.with_memory_tools
+            and self._model_loaded
+            and self._stream is not None
+            and not self._kv_only_stream_ready
+        ):
+            # Leave-one-out: the full TinyJarvis prompt + memory/REPL tools, but a growing stock KV cache.
+            from core.agent.tools import tools_for
+            from core.prompts import load_prompt
+
+            layout = load_prompt("memory_layout").partition("\n\n")[2]
+            prompt = load_prompt("agent").replace("{memory_layout}", layout)
+            self._stream = create_unbounded_kv_stream(
+                self._model,
+                self._tokenizer,
+                prompt,
+                tools=tools_for(with_vision=False, with_repl=self.with_repl),
+                sampler=self.sampler,
+            )
+            self._stream.pace = self._pace
+            self._kv_only_stream_ready = True
+            return
         if (
             (not self.with_memory_tools or self.unbounded_kv)
             and self._model_loaded
@@ -790,6 +924,7 @@ class RecordingAgent(MacJarvisAgent):
                 vision_max_pixels=self.vision_max_pixels,
                 kv_mode=self.kv_mode,
                 sampler=self.sampler,
+                speculative=False,  # paper matrix was measured without speculation; keep it reproducible
             )
             self._stream.pace = self._pace
             self._kv_only_stream_ready = True
@@ -882,7 +1017,7 @@ def build_replay_agent(
         from mlx_lm.sample_utils import make_sampler
 
         sampler = make_sampler(temp=0.0)
-    eff_mem_tools = with_memory_tools and (not unbounded_kv)
+    eff_mem_tools = with_memory_tools
     agent = RecordingAgent(
         env,
         debug=debug,
@@ -944,6 +1079,10 @@ def extract_concise_answer(raw: str) -> str:
 def collect_stream_stats(agent: RecordingAgent) -> dict[str, Any]:
     """Snapshot Ring-KV / StreamingLLM data movement and agent decode statistics."""
     out: dict[str, Any] = {"agent_stats": dict(agent.stats)}
+    rows = getattr(agent, "feed_timing", None) or []
+    if rows:
+        out["timing_summary"] = summarize_feed_timing(rows)
+        out["feed_timing"] = rows
     st = getattr(agent, "_stream", None)
     if st is not None:
         out["fed_tokens"] = int(getattr(st, "fed", 0))
@@ -968,8 +1107,14 @@ def probe_without_polluting(
     max_tokens: int = 380,
     images: list[Any] | None = None,
     force_final_answer: bool = True,
+    needs_final: Callable[[str], bool] | None = None,
+    final_hint: str = "",
 ) -> tuple[str, dict[str, Any]]:
-    """Run an evaluation probe on `agent` and rollback the KV stream so benchmark Qs never pollute it."""
+    """Run an evaluation probe on `agent` and rollback the KV stream so benchmark Qs never pollute it.
+
+    `needs_final(reply)` -> True also triggers the final-answer turn, for replies that ran out of tokens
+    (or stopped) without stating the answer in the requested format; the reasoning stays in context.
+    """
     agent._ensure_llm_loaded()
     flush_stream_inbox(agent, min_pending=1)
     t0 = time.perf_counter()
@@ -977,6 +1122,7 @@ def probe_without_polluting(
     toks_before = int(agent.stats.get("main_decode_tokens", 0))
     mark = agent._stream.mark()
     agent._boost = True
+    forced = False
     try:
         said, stopped = agent._turn(
             f"[ASK {agent._stamp('%Y-%m-%d %H:%M')}] {prompt.strip()}",
@@ -987,10 +1133,11 @@ def probe_without_polluting(
         )
         # If the model exhausted `max_steps` on tool calls without outputting its final text answer,
         # give it one concise no-tool turn to state the answer from the tool outputs already in context.
-        if force_final_answer and not stopped and not said.strip():
+        forced = force_final_answer and ((not stopped and not said.strip()) or (needs_final is not None and needs_final(said)))
+        if forced:
             said2, stopped2 = agent._turn(
                 "Stop calling tools now. Based strictly on the observations and tool outputs above, "
-                "reply with ONLY the final answer in the exact requested format.",
+                "reply with ONLY the final answer in the exact requested format." + (f" {final_hint}" if final_hint else ""),
                 "ask",
                 max_steps=1,
                 max_tokens=160,
@@ -1008,8 +1155,15 @@ def probe_without_polluting(
         "decode_tokens": int(agent.stats.get("main_decode_tokens", 0)) - toks_before,
         "context_tokens": int(getattr(agent._stream, "context", 0)),
         "fed_tokens": int(getattr(agent._stream, "fed", 0)),
+        "forced_final": bool(forced),
     }
     return said, meta
+
+
+def ablation_name(*, unbounded_kv: bool, eff_mem: bool, eff_repl: bool) -> str:
+    if unbounded_kv:
+        return "full_unbounded" if (eff_mem and eff_repl) else ("no_repl_unbounded" if eff_mem else "react_unbounded")
+    return "full" if (eff_mem and eff_repl) else ("no_repl" if eff_mem else "kv_only")
 
 
 def check_memory_preflight(max_used_gib: float = 19.5) -> dict[str, Any]:
@@ -1042,7 +1196,10 @@ __all__ = [
     "ReplayEvent",
     "ReplayScreen",
     "SimClock",
+    "ablation_name",
     "anls_compute",
+    "install_feed_timer",
+    "summarize_feed_timing",
     "build_replay_agent",
     "canonicalize_not_answerable",
     "check_memory_preflight",

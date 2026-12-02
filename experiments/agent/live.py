@@ -41,7 +41,7 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
-from core.agent import AgentEnvironment, MacJarvisAgent  # noqa: E402
+from core.agent import AgentEnvironment, TinyJarvisAgent  # noqa: E402
 from core.control import Strategy  # noqa: E402
 from core.memory import MemoryFolder  # noqa: E402
 from experiments.benchmarks.run_benchmark import FAKE_NOTION_BIN, HUD_BIN, _FakeNotionRunner  # noqa: E402
@@ -57,7 +57,7 @@ class Guard(BaseException):
     pass
 
 
-class WatchedAgent(MacJarvisAgent):
+class WatchedAgent(TinyJarvisAgent):
     """The agent, with a safety check on every sample and a record of what the policy chose."""
 
     samples: list

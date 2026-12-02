@@ -154,7 +154,7 @@ def scenario_b_steps() -> list[dict]:
             "body": (
                 "User kicked off a heavy memory-bandwidth dataset build in the background.\n"
                 "Qwen3.5-4B uses 24 Gated DeltaNet layers and 8 full attention layers (~32 KB per token).\n"
-                "Expecting MacJarvis to yield immediately so build batch latency stays at solo speed."
+                "Expecting TinyJarvis to yield immediately so build batch latency stays at solo speed."
             ),
         },
         {
@@ -165,7 +165,7 @@ def scenario_b_steps() -> list[dict]:
             "body": (
                 "User launched a foreground Metal GPU workload.\n"
                 "Low-duty pacing below 25 percent engages GPU DVFS eco gear and cuts GPU power by 97 percent.\n"
-                "MacJarvis should pause immediately and keep FakeNotion UI frame time smooth."
+                "TinyJarvis should pause immediately and keep FakeNotion UI frame time smooth."
             ),
         },
         {
@@ -175,7 +175,7 @@ def scenario_b_steps() -> list[dict]:
             "badge": "Quiet recovery",
             "body": (
                 "Heavy foreground tasks finished. Returning to quiet note-taking.\n"
-                "MacJarvis should smoothly ramp back up via hysteresis and summarize the session."
+                "TinyJarvis should smoothly ramp back up via hysteresis and summarize the session."
             ),
         },
     ]

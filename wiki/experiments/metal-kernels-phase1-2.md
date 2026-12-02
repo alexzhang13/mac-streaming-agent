@@ -53,6 +53,8 @@ Measured @ 8K wrapped ring (`length=8192, ring_start=5131, keep=11`, 8-layer pip
 
 ### Kernel 2: Fused Gated DeltaNet Decode (`experiments/metal_kernels/fused_gdn.py`)
 
+> **Correction (2026-11-30):** `fused_gdn.py` builds `GatedDeltaNet` without `.eval()`, so its "stock" baseline runs mlx-lm's training-mode path (`use_kernel=not self.training`). On the M5 the speedup falls from 1.44–1.51x to 1.07–1.11x once the baseline is in eval mode. The 1.70x below likely carries the same inflation; see [M5 neural-accelerator kernels](m5-nax-kernels.md).
+
 Replaces ~13 separate MLX ops per GDN layer with offline-packed 4→1 `in_proj` + two custom Metal kernels:
 1. `fused_gdn_prep`: `conv_state` shift + depthwise `Conv1d(k=4)` + `SiLU` + in-register `normalize_qk` (`simd_sum`) + `beta`/`g` gates in **1 dispatch**.
 2. `fused_gdn_step_norm`: GDN single-token recurrence fused directly with `RMSNormGated(out, z)` in threadgroup SRAM (512 B) in **1 dispatch**, supporting both `fp32` and `fp16` state storage with `fp32` register math.

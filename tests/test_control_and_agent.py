@@ -6,7 +6,7 @@ import json
 import time
 from pathlib import Path
 
-from core.agent import AgentEnvironment, MacJarvisAgent
+from core.agent import AgentEnvironment, TinyJarvisAgent
 from core.control import AdaptivePolicy, Strategy, get_spec
 from core.env import CaptureBudget
 from core.monitor import HardwareProfile, SensorMonitor, SystemMetrics
@@ -166,9 +166,9 @@ def test_agent_environment_and_hud_state_bridge(tmp_path: Path):
     db_path = tmp_path / "history.db"
 
     with AgentEnvironment(db_path=db_path, enable_screen=False, persist_history=False) as env:
-        agent = MacJarvisAgent(env, debug=True, with_llm=False, hud_state_path=hud_path)
+        agent = TinyJarvisAgent(env, debug=True, with_llm=False, hud_state_path=hud_path)
         note = agent.notify(
-            "MacJarvis",
+            "TinyJarvis",
             "You've revisited StreamingLLM KV eviction 3 times — want a summary?",
             search_hint="StreamingLLM RoPE cache position shifting",
         )

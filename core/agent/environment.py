@@ -1,4 +1,4 @@
-"""Unified Agent <-> Environment interface for MacJarvis.
+"""Unified Agent <-> Environment interface for TinyJarvis.
 
 Composes the two halves of the Mac environment into a single clean abstraction:
   1. Screen sensing (`core.env.MacEnvironment`) — native OCR / AX / app scrapers / SQLite history

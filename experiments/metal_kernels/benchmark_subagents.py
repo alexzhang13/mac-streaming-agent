@@ -4,7 +4,7 @@ Benchmark MacMetalLLM SubAgentRouter across B = 1..8 concurrent sub-agents.
 
 Tests:
   1. Pure weight-reuse scaling (short context 128, B = 1, 2, 3, 4, 6, 8)
-  2. Realistic MacJarvis heterogeneous pool:
+  2. Realistic TinyJarvis heterogeneous pool:
        Slot 0 = Main Agent @ 8192 KV (wrapped ring)
        Slots 1..(B-1) = Ephemeral Sub-Agents @ 2048 KV (wrapped ring)
        for B = 1 (routes to B=1 single-agent fast path), 2, 4, 8
@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 BIN = ROOT / "core/runtime/native_metal/.build/release/MacMetalLLM"
-WEIGHTS = Path.home() / ".cache/macjarvis/qwen35_4b_q4.mmetal"
+WEIGHTS = Path.home() / ".cache/tinyjarvis/qwen35_4b_q4.mmetal"
 OUT_JSON = ROOT / "experiments/metal_kernels/results/phase3_subagents_batch.json"
 
 
@@ -79,7 +79,7 @@ def main() -> None:
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "initial_sensor": sample_gpu(),
         "short_context_sweep": [],
-        "heterogeneous_macjarvis_pool": [],
+        "heterogeneous_tinyjarvis_pool": [],
         "adaptive_yield_b4": [],
     }
     print(f"Initial host telemetry: {results['initial_sensor']}\n")
@@ -99,8 +99,8 @@ def main() -> None:
             f"({r['speedup_vs_b1']:4.2f}x) | dirty={r['phys_end_mb']:5.1f} MiB | churn={r['phys_delta_decode_mb']:+.2f} MiB"
         )
 
-    # 2. Realistic MacJarvis Heterogeneous Pool: Main @ 8192 + (B-1) Sub-Agents @ 2048
-    print("\n=== Sweep 2: Realistic MacJarvis Pool (Main@8192 + (B-1) Sub-Agents@2048, q8/fp16, mmap) ===")
+    # 2. Realistic TinyJarvis Heterogeneous Pool: Main @ 8192 + (B-1) Sub-Agents @ 2048
+    print("\n=== Sweep 2: Realistic TinyJarvis Pool (Main@8192 + (B-1) Sub-Agents@2048, q8/fp16, mmap) ===")
     # Allocate a fixed 4-slot pool [8192, 2048, 2048, 2048] for B=1,2,4 (showing zero-copy B=1 <-> B=4!)
     # and an 8-slot pool [8192, 2048*7] for B=8!
     b1_het_tps = None
@@ -116,7 +116,7 @@ def main() -> None:
         if active == 1:
             b1_het_tps = r["median_aggregate_tok_per_sec"]
         r["speedup_vs_b1"] = round(r["median_aggregate_tok_per_sec"] / b1_het_tps, 2)
-        results["heterogeneous_macjarvis_pool"].append(r)
+        results["heterogeneous_tinyjarvis_pool"].append(r)
         print(
             f"  B={active} [{r['route']:18s}] | step={r['median_ms_per_step']:6.2f} ms (GPU {r['median_gpu_ms_per_step']:5.2f} ms) "
             f"| per-agent={r['per_agent_tok_per_sec']:5.1f} tok/s | AGG={r['median_aggregate_tok_per_sec']:6.1f} tok/s "

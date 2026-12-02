@@ -25,7 +25,7 @@ DATA = {
         {"B": 6, "route": "B=6_mma_tensor",   "step_ms": 23.12, "gpu_ms": 22.78, "per_agent_tps": 43.3, "agg_tps": 259.6, "speedup": 3.41, "dirty_mb": 275.5},
         {"B": 8, "route": "B=8_mma_tensor",   "step_ms": 23.65, "gpu_ms": 23.35, "per_agent_tps": 42.3, "agg_tps": 338.3, "speedup": 4.45, "dirty_mb": 337.5},
     ],
-    "quiet_gpu_macjarvis_pool": [
+    "quiet_gpu_tinyjarvis_pool": [
         {"B": 1, "label": "Main@8K",            "route": "B=1_single_agent", "step_ms": 14.85, "per_agent_tps": 67.3, "agg_tps": 67.3, "speedup": 1.00, "dirty_mb": 434.5, "kv_mb": 238, "gdn_mb": 100},
         {"B": 2, "label": "Main@8K + 1 Sub@2K", "route": "B=2_small_batch",  "step_ms": 14.67, "per_agent_tps": 68.2, "agg_tps": 136.3, "speedup": 2.02, "dirty_mb": 434.7, "kv_mb": 238, "gdn_mb": 100},
         {"B": 4, "label": "Main@8K + 3 Sub@2K", "route": "B=4_small_batch",  "step_ms": 23.66, "per_agent_tps": 42.3, "agg_tps": 169.0, "speedup": 2.51, "dirty_mb": 434.9, "kv_mb": 238, "gdn_mb": 100},
@@ -45,7 +45,7 @@ DATA = {
         {"B": 6, "route": "B=6_mma_tensor",   "step_ms": 103.90, "per_agent_tps": 9.6, "agg_tps": 57.7, "speedup": 3.63},
         {"B": 8, "route": "B=8_mma_tensor",   "step_ms": 102.44, "per_agent_tps": 9.8, "agg_tps": 78.1, "speedup": 4.91},
     ],
-    "contended_gpu_macjarvis_pool": [
+    "contended_gpu_tinyjarvis_pool": [
         {"B": 1, "step_ms": 71.46, "per_agent_tps": 14.0, "agg_tps": 14.0, "speedup": 1.00},
         {"B": 2, "step_ms": 106.37, "per_agent_tps": 9.4, "agg_tps": 18.8, "speedup": 1.34},
         {"B": 4, "step_ms": 115.29, "per_agent_tps": 8.7, "agg_tps": 34.7, "speedup": 2.48},
@@ -104,15 +104,15 @@ for i, r in enumerate(rows):
     parts.append(f'<text x="{bx+bw/2:.1f}" y="{p1_y0+p1_h+30}" text-anchor="middle" class="val2">{r["per_agent_tps"]:.0f}/ag</text>')
 parts.append(f'<line x1="{p1_x0}" y1="{p1_y0+p1_h}" x2="{p1_x0+p1_w}" y2="{p1_y0+p1_h}" stroke="#374151" stroke-width="1.2"/>')
 
-# Panel 2: Realistic MacJarvis Heterogeneous Pool (x=515..900)
+# Panel 2: Realistic TinyJarvis Heterogeneous Pool (x=515..900)
 p2_x0, p2_y0, p2_w, p2_h = 520, 110, 380, 270
-parts.append(f'<text x="{p2_x0 + p2_w/2}" y="78" text-anchor="middle" class="title">B. Heterogeneous MacJarvis Pool (mmap, q8/fp16)</text>')
+parts.append(f'<text x="{p2_x0 + p2_w/2}" y="78" text-anchor="middle" class="title">B. Heterogeneous TinyJarvis Pool (mmap, q8/fp16)</text>')
 parts.append(f'<text x="{p2_x0 + p2_w/2}" y="94" text-anchor="middle" class="sub">Main@8K + (B−1) Sub-Agents@2K (aggregate tok/s &amp; dirty RAM)</text>')
 for v in [0, 100, 200, 300, 350]:
     yy = p2_y0 + p2_h - (v / 350.0) * p2_h
     parts.append(f'<line x1="{p2_x0}" y1="{yy:.1f}" x2="{p2_x0+p2_w}" y2="{yy:.1f}" stroke="#E5E7EB" stroke-width="1"/>')
     parts.append(f'<text x="{p2_x0-8}" y="{yy+4:.1f}" text-anchor="end" class="axis">{v}</text>')
-prows = DATA["quiet_gpu_macjarvis_pool"]
+prows = DATA["quiet_gpu_tinyjarvis_pool"]
 bw2 = 62
 gap2 = (p2_w - len(prows) * bw2) / (len(prows) + 1)
 short_lbl = [("B=1", "Main@8K"), ("B=2", "+1 Sub@2K"), ("B=4", "+3 Sub@2K"), ("B=8", "+7 Sub@2K")]
@@ -131,7 +131,7 @@ parts.append(f'<line x1="{p2_x0}" y1="{p2_y0+p2_h}" x2="{p2_x0+p2_w}" y2="{p2_y0
 parts.append(f'<rect x="{p2_x0+8}" y="{p2_y0+6}" width="250" height="46" rx="5" fill="#FFFBEB" stroke="#D97706" stroke-width="1"/>')
 parts.append(f'<text x="{p2_x0+15}" y="{p2_y0+21}" class="val2" style="font-weight:700;fill:#92400E">1-Agent Dirty RAM Baselines (8K):</text>')
 parts.append(f'<text x="{p2_x0+15}" y="{p2_y0+34}" class="val2" style="fill:#78350F">llama.cpp: 629 MiB · MLX: 3.13G · Ollama: 4.15G</text>')
-parts.append(f'<text x="{p2_x0+15}" y="{p2_y0+45}" class="val2" style="fill:#065F46">→ 8 MacJarvis agents = 678 MiB dirty (6.3× &lt; Ollama!)</text>')
+parts.append(f'<text x="{p2_x0+15}" y="{p2_y0+45}" class="val2" style="fill:#065F46">→ 8 TinyJarvis agents = 678 MiB dirty (6.3× &lt; Ollama!)</text>')
 
 # Panel 3: Contended GPU (~33W) Scaling (x=965..1345)
 p3_x0, p3_y0, p3_w, p3_h = 965, 110, 380, 270

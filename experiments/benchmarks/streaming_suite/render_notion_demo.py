@@ -1,10 +1,10 @@
-"""Compact Square/Vertical Light-Mode Notion Demo with Floating MacJarvisHUD Overlays.
+"""Compact Square/Vertical Light-Mode Notion Demo with Floating TinyJarvisHUD Overlays.
 
 Renders a clean, off-screen `580×620` (2× Retina `1160×1240`) fake macOS Light-Mode Notion
 window where the user is drafting the project's experiment setup, with:
   - Top-Left floating overlay: pure-metrics Light-Mode `DEBUG MODE` frosted-glass panel
     wired to live Apple Silicon `SensorMonitor()` telemetry from this MacBook.
-  - Top-Right floating overlay: single Light-Mode `MacJarvisHUD` notification pill
+  - Top-Right floating overlay: single Light-Mode `TinyJarvisHUD` notification pill
     proactively reminding the user to include the custom Metal kernel investigation
     ("You previously asked Cursor to get started on this.").
 
@@ -33,7 +33,7 @@ NOTION_HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Notion × MacJarvis — Light-Mode Proactive Reminder</title>
+<title>Notion × TinyJarvis — Light-Mode Proactive Reminder</title>
 <style>
   :root {
     --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Helvetica Neue", sans-serif;
@@ -308,7 +308,7 @@ NOTION_HTML_TEMPLATE = r"""<!DOCTYPE html>
       <span class="mb-item">Experiment Setup</span>
     </div>
     <div class="mb-right">
-      <span class="mb-sparkle">✦ MacJarvis</span>
+      <span class="mb-sparkle">✦ TinyJarvis</span>
       <span class="mb-item">Qwen3.5-4B · Ring KV</span>
     </div>
   </div>
@@ -443,7 +443,7 @@ function spectrumCSS(score) {
 
 
 def render_notion_demo(out_path: Path | None = None) -> Path:
-    """Capture a 2× Retina (1160×1240) off-screen Light-Mode Notion + MacJarvisHUD PNG."""
+    """Capture a 2× Retina (1160×1240) off-screen Light-Mode Notion + TinyJarvisHUD PNG."""
     mon = SensorMonitor()
     try:
         _ = mon.sample()

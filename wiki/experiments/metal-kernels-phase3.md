@@ -18,9 +18,9 @@ Phase 3 ports the verified Phase 2 custom Metal kernels into a standalone, zero-
   uv run python experiments/metal_kernels/verify_native_runner.py
   core/runtime/native_metal/.build/release/MacMetalLLM convert \
     --in ~/.cache/huggingface/hub/models--mlx-community--Qwen3.5-4B-MLX-4bit/snapshots/32f3e8ecf65426fc3306969496342d504bfa13f3/model.safetensors \
-    --out ~/.cache/macjarvis/qwen35_4b_q4.mmetal
+    --out ~/.cache/tinyjarvis/qwen35_4b_q4.mmetal
   core/runtime/native_metal/.build/release/MacMetalLLM profile \
-    --weights ~/.cache/macjarvis/qwen35_4b_q4.mmetal --load-mode resident --kv-mode q8 --gdn fp16 --ring-len 8192
+    --weights ~/.cache/tinyjarvis/qwen35_4b_q4.mmetal --load-mode resident --kv-mode q8 --gdn fp16 --ring-len 8192
   PYTHONPATH=. uv run python experiments/metal_kernels/benchmark_3way.py
   uv run python experiments/metal_kernels/plot_phase3.py
   ```
@@ -96,7 +96,7 @@ Measured via Metal `MTLCommandBuffer.gpuEndTime - gpuStartTime` (`MacMetalLLM pr
 An unplanned run captured while an external `34.2 W` / `99.9%`-active GPU workload was running under tight free RAM (`1.76 GiB` free) revealed an important real-world trade-off:
 - Under quiet/normal load (`gpu_power < 2 W`), `mmap` matched `resident` to within `0.06 ms` (`14.75` vs `14.69 ms`, p95 `15.14 ms`) while keeping dirty footprint at `251.7 MiB` and cold-loading `11.2×` faster (`104.8 ms`).
 - Under severe simultaneous memory + GPU contention, macOS's VM page daemon aggressively dropped clean file-backed `mmap` pages between tokens, adding `30–95 ms` page-fault stalls (`p95 = 94–115 ms`), whereas `resident` buffers avoid disk faults at the cost of holding `2.51 GiB` anonymous footprint.
-- **Architectural takeaway for MacJarvis:** `mmap` is strictly superior for an always-on background agent because the moment foreground apps need RAM (state `S3`/`S4`), our adaptive policy pauses the agent anyway — letting macOS reclaim the `2.26 GiB` clean weight pages instantaneously with **zero swap-out I/O** (`swapout = 0 MB/s`) and reload in `~105 ms` on resume!
+- **Architectural takeaway for TinyJarvis:** `mmap` is strictly superior for an always-on background agent because the moment foreground apps need RAM (state `S3`/`S4`), our adaptive policy pauses the agent anyway — letting macOS reclaim the `2.26 GiB` clean weight pages instantaneously with **zero swap-out I/O** (`swapout = 0 MB/s`) and reload in `~105 ms` on resume!
 
 ### 5. Direct Empirical Baselines: `llama.cpp 1.1.0` & `Ollama 0.40.19` (`Qwen3.5-4B`)
 
@@ -123,7 +123,7 @@ Key empirical takeaways from the 4-way baseline comparison:
 
 ### 6. Dedicated `B > 1` Concurrent Sub-Agent Router (`SubAgentRouter.swift` + `BatchShaders.swift`)
 
-Because MacJarvis only needs `B > 1` for **concurrent sub-agents** (where the controller explicitly bounds concurrency `B <= 8` and per-slot KV budgets, e.g., Main Agent Slot 0 @ 8192 + Ephemeral Sub-Agents Slots 1..7 @ 2048), `B > 1` is implemented as a **separate routed kernel path** sharing a single static heterogeneous slot pool (`SubAgentRouter.swift`) with **zero state copy** when sub-agents join or leave:
+Because TinyJarvis only needs `B > 1` for **concurrent sub-agents** (where the controller explicitly bounds concurrency `B <= 8` and per-slot KV budgets, e.g., Main Agent Slot 0 @ 8192 + Ephemeral Sub-Agents Slots 1..7 @ 2048), `B > 1` is implemented as a **separate routed kernel path** sharing a single static heterogeneous slot pool (`SubAgentRouter.swift`) with **zero state copy** when sub-agents join or leave:
 
 1. **Route 1 (`B = 1`):** Dispatches directly to the fused single-agent scalar kernels (`Shaders.swift`) on that slot's buffer slice — zero overhead when idle/single-agent.
 2. **Route 2 (`B = 2..4`, Small Sub-Agent Pool):** Dispatches compile-time unrolled register-resident weight-sharing kernels (`qmv4_small_{bf16,f16}_b{2..4}`, `qmv4_swiglu_small_b{2..4}`, `qmv4_lm_head_small_b{2..4}` in `BatchShaders.swift`) reading each 4-bit weight word once and keeping `acc[0..B-1]` 100% in hardware registers (zero thread-local stack spills, zero SRAM barriers).
@@ -147,11 +147,11 @@ Because MacJarvis only needs `B > 1` for **concurrent sub-agents** (where the co
 | Quiet GPU, ctx=128, `B=5` | `B=5_mma_tensor` | `22.45` | `44.6` | `222.8` | `2.93×` | `244.5 MiB` | `+0.02 MiB` |
 | Quiet GPU, ctx=128, `B=6` | `B=6_mma_tensor` | `23.12` | `43.3` | `259.6` | `3.41×` | `275.5 MiB` | `+0.02 MiB` |
 | Quiet GPU, ctx=128, `B=8` | `B=8_mma_tensor` | **`23.65`** | **`42.3`** | **`338.3`** | **`4.45×`** | **`337.5 MiB`** | `+0.08 MiB` |
-| **MacJarvis Pool: Main@8K (`B=1`)** | `B=1_single_agent` | `14.85` | `67.3` | `67.3` | `1.00×` | `434.5 MiB` (4-slot pool) | `0.00 MiB` |
-| **MacJarvis Pool: Main@8K + 1 Sub@2K (`B=2`)** | `B=2_small_batch` | **`14.67`** | **`68.2`** | **`136.3`** | **`2.02×`** | `434.7 MiB` (4-slot pool) | `0.00 MiB` |
-| **MacJarvis Pool: Main@8K + 3 Sub@2K (`B=4`)** | `B=4_small_batch` | `23.66` | `42.3` | `169.0` | `2.51×` | `434.9 MiB` (4-slot pool) | `0.00 MiB` |
-| **MacJarvis Pool: Main@8K + 7 Sub@2K (`B=8`)** | `B=8_mma_tensor` | **`27.53`** | **`36.3`** | **`290.6`** | **`4.32×`** | **`678.3 MiB`** (8-slot pool) | `0.00 MiB` |
-| **MacJarvis Pool `B=4` + `--yield-layers 4`** | `B=4_small_batch` (8 CBs) | `24.89` | `40.2` | `160.7` | (`2.93 ms` max slice) | `434.9 MiB` | `0.00 MiB` |
+| **TinyJarvis Pool: Main@8K (`B=1`)** | `B=1_single_agent` | `14.85` | `67.3` | `67.3` | `1.00×` | `434.5 MiB` (4-slot pool) | `0.00 MiB` |
+| **TinyJarvis Pool: Main@8K + 1 Sub@2K (`B=2`)** | `B=2_small_batch` | **`14.67`** | **`68.2`** | **`136.3`** | **`2.02×`** | `434.7 MiB` (4-slot pool) | `0.00 MiB` |
+| **TinyJarvis Pool: Main@8K + 3 Sub@2K (`B=4`)** | `B=4_small_batch` | `23.66` | `42.3` | `169.0` | `2.51×` | `434.9 MiB` (4-slot pool) | `0.00 MiB` |
+| **TinyJarvis Pool: Main@8K + 7 Sub@2K (`B=8`)** | `B=8_mma_tensor` | **`27.53`** | **`36.3`** | **`290.6`** | **`4.32×`** | **`678.3 MiB`** (8-slot pool) | `0.00 MiB` |
+| **TinyJarvis Pool `B=4` + `--yield-layers 4`** | `B=4_small_batch` (8 CBs) | `24.89` | `40.2` | `160.7` | (`2.93 ms` max slice) | `434.9 MiB` | `0.00 MiB` |
 | *Baseline (contended `33 W`): `llama.cpp 1.1.0` (`mmap`, `q8_0`, 8K)* | *1 agent* | *`86.85`* | *`11.5`* | *`11.5`* | *`1.00×` (LC)* | *`628.8 MiB`* | *—* |
 | *Baseline (contended `33 W`): `Ollama 0.40` (FA+`q8_0`, short)* | *1 agent* | *`53.30`* | *`18.8`* | *`18.8`* | *`1.63×` (LC)* | *`4,253.5 MiB`* | *—* |
 | **Contended (`~33 W` GPU): `MacMetalLLM` Main@8K (`B=1`)** | `B=1_single_agent` | `71.46` | `14.0` | `14.0` | `1.22×` (LC) | `434.9 MiB` | `0.00 MiB` |

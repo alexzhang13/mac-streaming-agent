@@ -43,6 +43,7 @@ from experiments.benchmarks.streaming_suite import (
     MemoryProfiler,
     ReplayEvent,
     SimClock,
+    ablation_name,
     build_replay_agent,
     collect_stream_stats,
     emem_eval_acc_and_f1,
@@ -1035,7 +1036,7 @@ def build_emem_crafter_200(
 
 
 # ---------------------------------------------------------------------------
-# Controlled-Exposure Evaluator with MacJarvisAgent
+# Controlled-Exposure Evaluator with TinyJarvisAgent
 # ---------------------------------------------------------------------------
 
 
@@ -1071,7 +1072,7 @@ def evaluate_emem_crafter(
     memory_cap_mb: float = 16.0,
     llm: tuple[Any, Any] | None = None,
 ) -> dict[str, Any]:
-    """Stream each Crafter episode causally into MacJarvisAgent and score Qs with exact EMemBench scorer."""
+    """Stream each Crafter episode causally into TinyJarvisAgent and score Qs with exact EMemBench scorer."""
     root = data_root or (DATA_ROOT / "emembench_crafter")
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     qa_rows = [json.loads(line) for line in (root / manifest["qa_file"]).read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -1094,9 +1095,9 @@ def evaluate_emem_crafter(
     for q in qa_rows:
         qs_by_seed[int(q["seed"])].append(q)
 
-    eff_mem = with_memory_tools and (not unbounded_kv)
+    eff_mem = with_memory_tools
     eff_repl = with_repl and eff_mem
-    ablation = "react_unbounded" if unbounded_kv else ("full" if (eff_mem and eff_repl) else ("no_repl" if eff_mem else "kv_only"))
+    ablation = ablation_name(unbounded_kv=unbounded_kv, eff_mem=eff_mem, eff_repl=eff_repl)
 
     scored_rows: list[dict[str, Any]] = []
     episode_stats: dict[str, Any] = {}

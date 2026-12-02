@@ -42,6 +42,11 @@ from core.harness.ring_attention import (
     ring_flash_decode,
     ring_fused_decode,
 )
+from core.harness.ring_prefill import nax_available, ring_prefill_attention
+
+# Fused M5 neural-accelerator chunk-prefill attention over the ring (see core/harness/ring_prefill.py).
+# TINYJARVIS_NAX_PREFILL=0 (old name MACJARVIS_NAX_PREFILL also accepted) forces the materializing fallback everywhere.
+NAX_PREFILL_ENABLED = os.environ.get("TINYJARVIS_NAX_PREFILL", os.environ.get("MACJARVIS_NAX_PREFILL", "1")) != "0" and nax_available()
 
 
 def _dequantize_q8_sym(q: mx.array, s: mx.array) -> mx.array:
@@ -172,6 +177,7 @@ class RingSinkCache(SinkCache):
         self.head_dim = head_dim
         self.dtype = dtype
         self.use_custom_kernels = bool(use_custom_kernels)
+        self.use_nax_prefill = bool(use_custom_kernels)
         self.ring_start = keep
         self.write_pos = 0
         self.last_write_dep: mx.array | None = None
@@ -463,7 +469,41 @@ class RingSinkCache(SinkCache):
                 write_dep=dep,
             )
 
-        # Chunk prefill (L > 1) or tiny test model: materialize logical view + apply RoPE on the fly
+        # Chunk prefill (L > 1) on M5+ GPUs: fused neural-accelerator kernel that reads the ring in
+        # place (no materialized logical K/V, no re-RoPE copy, no CPU sync on the ring write).
+        if (
+            q_len > 1
+            and NAX_PREFILL_ENABLED
+            and self.use_nax_prefill
+            and (mask is None or (isinstance(mask, str) and mask == "causal"))
+            and self.kv_mode in ("bf16", "q8", "q4")
+            and q_rot.shape[0] == 1
+            and q_rot.shape[1] == QWEN35_HQ
+            and q_rot.dtype == mx.bfloat16
+            and self.n_kv_heads == QWEN35_HKV
+            and self.head_dim == QWEN35_HEAD_DIM
+            and self.dtype == mx.bfloat16
+            and getattr(self.rope, "dims", QWEN35_ROTARY_DIM) == QWEN35_ROTARY_DIM
+            and not getattr(self.rope, "traditional", False)
+        ):
+            dep = self.last_write_dep
+            self.last_write_dep = None
+            out = ring_prefill_attention(
+                q_rot,
+                self._kv_buffers(),
+                kv_mode=self.kv_mode,
+                keep=self.keep,
+                capacity=self.capacity,
+                ring_start=self.ring_start,
+                length=self.offset,
+                scale=scale,
+                rope_base=float(getattr(self.rope, "base", 1e7)),
+                dep=dep,
+            )
+            return out.transpose(0, 2, 1, 3)  # [1, HQ, L, D] view; the caller's transpose back is free
+
+        # Chunk prefill fallback (pre-M5 GPU, explicit mask, or tiny test model):
+        # materialize the logical view and apply RoPE on the fly.
         if self.last_write_dep is not None:
             mx.eval(self.last_write_dep)
             self.last_write_dep = None
@@ -569,7 +609,7 @@ def install_ring_attention(model) -> None:
         if attn is None:
             continue
         cls = type(attn)
-        if getattr(cls, "_macjarvis_ring_patched", False):
+        if getattr(cls, "_tinyjarvis_ring_patched", False):
             continue
         orig_call = cls.__call__
 
@@ -621,7 +661,7 @@ def install_ring_attention(model) -> None:
             return self.o_proj(output * mx.sigmoid(gate))
 
         cls.__call__ = _ring_call
-        cls._macjarvis_ring_patched = True
+        cls._tinyjarvis_ring_patched = True
 
 
 def _infer_layer_kv_shape(layer) -> tuple[int | None, int | None, mx.Dtype]:
@@ -662,9 +702,26 @@ class StreamingLLM:
         kv_mode: KVMode = "bf16",
         use_ring: bool = True,
         use_custom_kernels: bool = True,
+        speculative: bool | None = None,
+        sampling: dict | None = None,
+        draft_model=None,
     ):
         self.model, self.tokenizer, self.budget = model, tokenizer, int(budget)
-        self.sampler = sampler or make_sampler(temp=0.7, top_p=0.8, top_k=20)
+        # `sampling` (temp/top_p/top_k) builds the sampler and tells speculative decoding the exact target
+        # distribution; a custom `sampler` callable cannot be speculated over without it.
+        if sampler is not None and speculative and sampling is None:
+            raise ValueError("speculative=True with a custom sampler needs `sampling` (temp/top_p/top_k)")
+        self.sampling = dict(sampling) if sampling is not None else {"temp": 0.7, "top_p": 0.8, "top_k": 20}
+        self.sampler = sampler or make_sampler(**self.sampling)
+        # Speculative decoding (speculative.py) is lossless, so it is on by default wherever it is exact: a ring
+        # cache and a sampler whose distribution we know (built from `sampling`). None = that automatic choice;
+        # a custom `sampler` without `sampling` turns it off silently unless speculative=True was asked for.
+        if speculative is None:
+            speculative = sampler is None or sampling is not None
+        self.speculative = bool(speculative) and use_ring
+        self._spec = None
+        self.draft_model = draft_model  # optional small same-tokenizer model for speculation on free text
+        self._draft = None
         self.pace = None  # called with the token count after every model step; it can sleep, or raise to stop
         self.vision = vision if vision is not None else getattr(model, "vision_tower", None)
         self.vision_max_pixels = vision_max_pixels
@@ -706,6 +763,9 @@ class StreamingLLM:
         self.tokens = []  # the true history: every token the model has seen
         self.pending = list(self.sink)  # tokens to feed before the next user turn
         self.fed = 0  # total tokens ever fed through the model (not decremented by rollback)
+        self._spec = None  # speculative decoder state (n-gram index) is per stream
+        if getattr(self, "_draft", None) is not None:
+            self._draft.reset()
         caches = []
         for layer, c in zip(self.model.layers, make_prompt_cache(self.model)):
             if isinstance(c, KVCache):
@@ -792,7 +852,25 @@ class StreamingLLM:
         detokenizer.reset()
         try:
             logprobs = self._feed(self.pending + self.opener)
-            for _ in range(max_tokens):
+            if self.speculative:
+                # Lossless prompt-lookup speculation verified by the ring-prefill kernels (speculative.py)
+                if self._spec is None:
+                    from core.harness.speculative import DraftModel, SpecDecoder
+
+                    if self.draft_model is not None and self._draft is None:
+                        self._draft = DraftModel(self.draft_model, len(self.sink))
+                    self._spec = SpecDecoder(self, **{k: self.sampling.get(k, 0) for k in ("temp", "top_p", "top_k")},
+                                             draft=self._draft)
+                for token in self._spec.stream(logprobs, max_tokens):
+                    if token in self.tokenizer.eos_token_ids:
+                        break
+                    detokenizer.add_token(token)
+                    if text := detokenizer.last_segment:
+                        yield text
+                tokens_iter = ()
+            else:
+                tokens_iter = range(max_tokens)
+            for _ in tokens_iter:
                 token = self.sampler(logprobs).item()
                 if token in self.tokenizer.eos_token_ids:
                     break

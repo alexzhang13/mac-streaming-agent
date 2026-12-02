@@ -418,3 +418,234 @@ Diagnosed why 3-stage Ring-FA v3 (`24` custom launches/tok, `~92` live regs/thre
 - 4 simdgroups/TG (1 Q-head/SG → `~32` regs/thread), cooperative loading into `2 KiB sm_k + 2 KiB sm_v`, 128-bit `uint4` BF16 / 64-bit `uint2` Q8 loads, rotary-only `simd_shuffle_xor`, vectorized 4-wide `float4` butterfly + `metal::fast::exp2`, overflow-proof `float32` accumulation → normalized `fp16` `partial_o`, 4-SG cooperative `p2`, and adaptive `ns=32` (`length <= 4096`) / `ns=64` (`> 4096`).
 - Official `N=20` isolated 8-layer benchmark (`bench_ring_kv_stat.py`, Apple M4 Pro): beats stock MLX `Dynamic Sink (BF16)` across every budget and precision — **`8K`**: `1.41` (`1.24×` BF16) / `1.32` (`1.33×` Q8) / `1.33 ms` (`1.32×` Q4) vs `1.76 ms`; **`16K`**: `2.75` (`1.31×`, `-0.84 ms`, `p=1.2e-21`) / `2.52` (`1.42×`, `-1.07 ms`, `p=2.3e-22`) / `2.52 ms` (`1.42×`) vs `3.59 ms` (reaching `~94%` of the `2.43 ms` M4 Pro pure DRAM-read ceiling); **`32K`**: `4.72` (`1.24×`, `-1.15 ms`, `p=8.6e-20`) / `4.28` (`1.37×`, `-1.59 ms`, `p=6.2e-24`) / `4.50 ms` (`1.30×`) vs `5.86 ms`. Verified `21/21` tests in `tests/test_streaming.py` (including `length=1`, `50×` V outliers, and exact `ring_start == keep` wrap-around).
 - Re-plotted `wiki/report/figures/fig12_60k_multiturn.png` from existing 60K JSON data (`plot_60k_multiturn.py`) with discrete token-level eviction spike stems/dots (`>38 ms`) and crisp Active Unified Memory peak sawtooth traces. Updated `wiki/design/inference-runtime.md`. End-to-end 4B tests deferred until user approval.
+
+## [2026-11-30] explore | Streaming-suite datasets regenerated; `core/env/` missing from git
+
+Regenerated all three streaming-suite datasets in `experiments/benchmarks/data/` (gitignored). `run_suite` cannot import on this checkout because `core/env/` was never committed: `.gitignore` `ENV/` matches it on macOS's case-insensitive filesystem. The data was generated through a temporary placeholder for `core.env`. Evals, including mock, stay blocked until the package is restored. ProAgentBench event count (3,013 vs 3,087) and the EMemBench axis split differ from the recorded runs. Noted on `design/evaluation.md`.
+
+## [2026-11-30] explore | M5 Neural-Accelerator kernels: machine change, NAX access, ring chunked-prefill attention v1→v5
+
+This machine is now an **Apple M5** (`Mac17,2`, `applegpu_g17g`, 10-core GPU, 32 GiB, macOS 26.7.2), not the M4 Pro of the earlier kernel pages; Qwen3.5-4B is not in the HF cache here, so all work uses synthetic Qwen3.5-4B-shaped tensors (no model download or load). Running log of decisions, details in `experiments/m5-nax-kernels.md`:
+- **NAX is reachable from `mx.fast.metal_kernel`.** `#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>` + `mpp::tensor_ops::matmul2d` (simdgroup scope, cooperative tensors, MLX `BaseNAXFrag` 16x16 lane layout) compiles at runtime with only CommandLineTools. int8 right operands use the same fragment layout.
+- **MLX 0.32.5 already ships NAX kernels** (`qmm_t_nax`, `qmv_nax`, `gated_delta_fused_nax`, `steel_attention_nax`), so the M5 baselines are NAX baselines.
+- **Measured NAX peaks (register-resident MMA loop):** fp16/bf16/half x int8 -> f32 ~15.9-16.3 TFLOPS; **int8 x int8 -> int32 ~28-32 TOPS (2x)**. Streaming read ~130 GB/s.
+- **Target chosen: L>1 chunk prefill over the ring.** The harness path materializes the logical ring (dequant + concat + full re-RoPE) per FA layer per chunk: 9.9 ms and +194 MiB at L=16 on a wrapped 16K Q8 ring.
+- **Kernel iterations** (`experiments/m5_kernels/ring_prefill_nax.py`, 16K Q8 ring, L=256, one layer): v1 register-direct 23.2 ms -> v2 TG-staged dequant 19.9 -> v3 int8 K/V straight into NAX (key scales on S, value scales folded into P) 15.6 -> +FA4 lazy rescale (2^8 threshold) 13.0 -> v4 permuted-dim 16 B loads 16.3 (rejected: register pressure) -> **v5 split-D simdgroup pairs (8 SGs, partial S exchanged in fragment order) 7.85 ms**. v6 SageAttention-style int8 QK (and PV) was correct (6e-4) but slower (8.8 ms): the kernel is instruction-issue bound, not NAX bound; rejected for now. RoPE via table and split count are not levers.
+- **Profiling pitfall found:** synthetic `mlx_lm` layers default to `training=True`, which sends GatedDeltaNet prefill to the Python per-token reference loop (31 ms vs 2.3 ms per layer at L=256). `load_model` calls `model.eval()`, so production is unaffected; benchmarks must call `.eval()`. Also `nn.quantize` left a bare `nn.Embedding` in bf16 (head 9.9 ms instead of 2.65 ms).
+- **bf16 ring variant + harness integration.** v5 for the default bf16 ring (bf16 Q x bf16 K straight into NAX; 9.16 ms at L=256, 0.88 ms at L=16). Promoted both v5 kernels to `core/harness/ring_prefill.py`; `RingSinkCache.attend` uses them for L>1 when the GPU has neural accelerators (`nax_available()`: `applegpu_g17`+), the mask is `"causal"`, and the ring is bf16/q8 (q4 and explicit masks keep the materializing fallback; `MACJARVIS_NAX_PREFILL=0` disables). The ring-write dependency is passed as a kernel input instead of `mx.eval`, removing one CPU sync per FA layer per chunk. `tests/test_ring_prefill.py` (14 cases: wrapped/unwrapped, sink-crossing chunk, non-specialized capacity 1000, empty ring, explicit-mask fallback, transient memory < 16 MiB) passes; 43 collectable repo tests pass (6 modules fail to import `core.env`, pre-existing).
+- **Rejected: W4A8 int8 prefill GEMM** (`experiments/m5_kernels/w4a8_gemm.py`). MLX's NAX `qmm` already reaches 13.4-15.5 TFLOPS (about 96% of the fp16 NAX peak) at M=64-256; the int8 prototype (per-(row, 64) int8 activations, nibbles unpacked with 4 ops via a permuted contraction order) ran at 0.66-0.87x of MLX with 5x the relative error (1.5e-2 vs 3e-3). The per-group affine epilogue keeps the int8 units underfed. Prefill GEMMs are therefore at the hardware ceiling with stock MLX.
+- **Rejected: v7 barrier-free design** (pre-rotated RoPE scratch, 128-float accumulator per simdgroup, MLX-style): 1.8–3.4x slower than v5 even after full unrolling. Found that `#pragma unroll(2)` on loops indexing the accumulator array makes the index dynamic and pushes the array out of registers. Split count, RoPE tables, prefetching and Q-in-registers were all within noise. **v5 is final.**
+- **GDN speedup claim corrected.** `experiments/metal_kernels/fused_gdn.py` never calls `.eval()`, so its baseline is mlx-lm's training-mode path. Against an eval-mode baseline, the fused GDN decode is 1.07–1.11x on the M5, not 1.44–1.51x. Added a correction note to `experiments/metal-kernels-phase1-2.md`, whose M4 Pro 1.70x likely has the same inflation.
+- **Final suite and figures.** `experiments/m5_kernels/bench_m5_suite.py` (interleaved randomized trials, synchronized memory probe) and `plot_m5_suite.py`. New figures `report/figures/fig14`–`fig18`. New page `experiments/m5-nax-kernels.md`, a section in `design/inference-runtime.md`, and an index entry. Headline numbers (16K ring, per FA layer, L ≤ 256): 2.1–9.7x faster on Q8 and 1.2–2.9x on bf16 than the harness path; 1.04–2.2x faster than MLX's NAX SDPA on a pre-rotated bf16 copy; 5–8 MiB vs 73–394 MiB transient. Projected Qwen3.5-4B ingest: Q8 143→490 (L=16) and 802→1130 tok/s (L=256). Not done: an end-to-end real-checkpoint run (needs the user's approval to download and load the model), llama.cpp/Ollama comparisons (not installed here), and a Q4 ring variant.
+- **llama.cpp kernel baseline added.** llama.cpp (5b1ba66) was built in the scratchpad, and `test-backend-ops perf -o FLASH_ATTN_EXT` was run on Qwen3.5 shapes (no model needed; Metal tensor API active on the M5). Over a 16K KV, the fused ring kernel beats llama.cpp at every L. At L=16: 1.02 vs 3.77 ms (f16), 0.93 vs 6.14 (q8_0), 0.95 vs 7.68 (q4_0). At L=512: 1.43–1.65x. llama.cpp runs a contiguous cache with no ring.
+- **Q4 ring kernel added** to `core/harness/ring_prefill.py` and enabled in `RingSinkCache.attend`. Nibbles go into NAX as int8 0..15; the key minimum is handled through Q group sums and the value minimum through running per-row sums. Measured 4.8x/2.4x/1.4x faster than the Q4 harness path at L=16/64/256, with 5–8 MiB instead of 155–282 MiB transient. 20/20 tests pass.
+- **Rejected: v8** (two query tiles per threadgroup with a one-way pair exchange): slower at every L. L ≥ 512 against MLX's NAX SDPA on a pre-rotated bf16 copy remains the one loss (0.72–0.82x). The harness never feeds chunks over 256.
+- **Decode ceiling confirmed:** `mx.compile` gives +2% and the fused MLP 1.01x on the M5. MLX GEMVs are at about 87% of streaming bandwidth, and decode is weight-bandwidth bound (about 78% of roofline end to end).
+- Figures 14–15 now include llama.cpp and the Q4 ring.
+
+## [2026-12-01] explore | Simulated computer-use demo: Jarvis research agent, refinements, video, notes
+
+At the user's request (2026-11-30), built `experiments/cu_demo/`: a simulated desktop (Notion pages, offline browser over 24 hand-written pages + the wiki via FTS5, `SandboxedRepl` terminal with the real ProAgentBench events) and an agent that cycles plan → search → execute → note through Prime Inference (`qwen/qwen3.6-35b-a3b-fast`, team billing). Allowed by the user for this demo; only simulated or public data is sent, and `core/` is unchanged (privacy scope noted on the page). Refined over 8 runs (r1–r7, demo_v1): phase gates, a numeric fact-check against sandbox output (it caught invented numbers in r2), one reviewer call per entry, fenced-code parsing, a 128 MB sandbox cap with a restart per cycle, backlog dedupe, and gap-free IDs. Final run: 163 steps, 11.5 min, 153 MB peak, 1.84 MiB traffic, $0.23, 0 parse failures, 9/10 entries. Video rendered after the run with WKWebView + AVFoundation (`make_video.swift`). New pages: `experiments/cu-demo.md`, `experiments/cu-demo-notes.md` (all notes verbatim). Tests: `tests/test_cu_demo.py` (4). The machine is an Apple M5, 32 GiB, macOS 26.7.2, not the 24 GB M4 Pro of earlier pages.
+
+## [2026-12-01] explore | Real-model end-to-end evaluation of the M5 NAX kernels (fair-comparison protocol)
+
+The user approved downloading Qwen3.5-4B (MLX 4-bit, plus the unsloth Q4_K_M GGUF) and asked for comparisons fit for a NeurIPS paper. (user, 2026-12-01) Coordinated with the eval session (`mac-streaming-agent-84`) so GPU runs never overlapped, and released the GPU afterwards.
+- **Methodology fixes found by scrutiny:** rep 0 included Metal pipeline compilation, so untimed per-condition warm-up was added; the stock mlx-lm baseline was depth-mismatched across L, so it is now rebuilt per L with segments centred on 16K; a one-shot decode sample was replaced by 3 interleaved reps × 256 tokens; greedy-token agreement was dropped as a quality metric (chaotic) in favour of teacher-forced KL/PPL against an fp32-attention reference, with an OFF-vs-OFF determinism control (KL = 0 exactly); the truncated-axis PPL plot was replaced by % change vs reference, and the log-scale bar chart by a linear one.
+- **Results** (details and tables in `experiments/m5-nax-kernels.md`, figures fig19–fig21):
+  - Ingest at 16K: 2.5–3.5x llama.cpp at L=16, 1.36–1.45x at L=256; 1.11–3.17x the old ring path; 1.02–1.22x stock mlx-lm (which has no memory bound).
+  - Decode: Q8 40.8 tok/s vs llama.cpp 35.0 (unchanged decode path).
+  - Quality: closer to the fp32 reference than the old path in all 6 configurations, PPL within ±0.42%.
+- **Kernel decision:** adopted v9 (pre-rotated RoPE scratch, double-buffered S exchange, one barrier per block) for **bf16 rings at L ≥ 64** in `core/harness/ring_prefill.py`. Kernel-level L=256 dropped from 10.2 to 8.9 ms. Rejected v9b for Q8 (logical-order scales; still slower than v5). Remaining loss: L=512 vs MLX NAX SDPA on a pre-rotated bf16 copy (0.73–0.86x). The harness never feeds chunks over 256, and that baseline needs about 512 MiB of extra resident cache.
+
+## [2026-12-01] explore | Decode bottleneck located; last attention variants rejected; harness frozen for the paper matrix
+
+GPU slot borrowed from the eval session and returned. Decode on the real 4B at 16K is GPU-bound: graph build 0.43 ms of 24.85 ms; `async_eval` pipelining gives +1 tok/s. MLX's 4-bit GEMV streams at 151 GB/s (about 98% of peak); a custom GEMV (`qmv4.py`, 131–140 GB/s) was rejected. The ~7 ms over the 17.4 ms streaming floor comes from about 800 small dependent kernels per token (about 3.9 µs each). Per-layer decode megafusion (about 1.3x cap) is recorded as the next step in `experiments/m5-nax-kernels.md`. Attention variant v11 (128-thread threadgroups) was rejected: occupancy is not the limiter. The full 11-variant ablation is in fig16. At the eval session's request, `core/harness/streaming.py` and `core/harness/ring_prefill.py` are frozen until its 6–8 h paper matrix finishes.
+- **[2026-12-01] Fused decode tested, not adopted.** `core/harness/fused_decode.py` (opt-in: packed projections plus the fused GDN prep and step kernels, about 28 → 11 dispatches per GDN layer) is correct on the real 4B (KL 5e-4, top-1 100%) but gives only +1.4% decode (40.95 vs 40.40 tok/s, Q8, 16K). This refutes the "many small dispatches" explanation of the decode gap. The gap's source needs GPU-side profiling (Xcode/Instruments not installed). Not enabled by default; the frozen harness files are untouched.
+- **[2026-12-01] Next lever chosen: W4A8 v2 prefill GEMM** (`experiments/m5_kernels/w4a8_gemm_v2.py`, untested; waiting for the GPU while the eval matrix runs). 4-bit GEMMs are over 55% of ingest time and already at about 96% of the fp16 NAX peak, so the int8 NAX path (2x rate) is the only route to ingest much faster than stock mlx-lm. v1 failed with no threadgroup tiling. v2 follows MLX `qmm_t_nax`: 64x64 tiles, K-step = one quantization group, double-buffered int8 weight staging with register prefetch, 2x2 simdgroups of 32x32, int8 x int8 MMAs, and a per-group float epilogue. It must also pass a perplexity check, because activation quantization changes numerics (v1 relative error was 1.5e-2).
+- **[2026-12-01] Rejected: W4A8 v2 prefill GEMM.** Tested once the eval session freed the GPU. 0.60–0.90× of MLX `qmm`, 5–6× the error. An ablation shows the per-group int32→float rescale costs 33% of the time and that MMA-only throughput with register-built fragments is 19 TOPS, so the design's ceiling is about 1.25× on the GEMM (about 1.1× on ingest). Closed this route. Details are in `experiments/m5-nax-kernels.md`; the script is `experiments/m5_kernels/w4a8_ablate.py`.
+
+## [2026-12-01] experiment | Long-horizon ablation vs full-context ReAct for the paper
+
+New page `experiments/longhorizon-ablation.md`, new paper section `report/sections/04b_longhorizon_ablation.tex` (added to `main.tex` after the experiments section), and figures fig23–fig26. `design/evaluation.md` gained a summary section and a note that `react_unbounded` had never completed before this run; the earlier M4 Pro table is unchanged. Measured on the M5 with Qwen3.5-4B 4-bit, using 5 conditions × 3 benchmarks plus a 6-config context sweep. GPU time was coordinated with the kernel session, and the harness was frozen with md5s recorded. Headline numbers:
+- EMem: MacJarvis 76.8% vs full-context ReAct 67.0%.
+- ProAgent: the tool-free Ring-KV agent is best (F1 0.678); MacJarvis's tool loop over-abstains (0.437).
+- Memory/speed: Ring-KV is flat at 3.6–3.9 GB and 41 tok/s; full context reaches 12.7 GB and 15 tok/s at 232K tokens.
+- Controlled sweep: Ring-KV with stock attention runs at only 12.8 tok/s, so the kernels are needed.
+
+Code is in `experiments/benchmarks/streaming_suite/`: `paper_matrix.py`, `paper_report.py`, `profile_context.py`, `_env_compat.py`, a per-step timer, interval-peak memory sampling, the `full_unbounded` condition, and three baseline bug fixes. `core/` is unchanged.
+
+## [2026-12-01] explore | Breakthrough: speculative decoding verified by the NAX ring kernels (up to 20.6x decode)
+
+GPU returned by the eval session (its matrix finished). Steps, all measured on the M5 with the real Qwen3.5-4B 4-bit and a Q8 ring:
+- **W4A8 v2 rejected** (see the entry above). The single-token decode step was then profiled per component (`decode_component_profile.py`, fig27): MLP 10.7 ms, GDN 6.5 ms, full attention 4.4 ms, LM head 2.8 ms of 23.6 ms, each at 100–127 GB/s against 151 GB/s. At most about 1.3x is left there, spread over every component.
+- **Decision: amortize decode instead of shaving it.** `verify_cost.py` shows a 16-token forward at a full 16K ring costs 1.23x one decode step with our kernels; llama.cpp's costs 3.5x (`llamacpp_verify_cost.sh`).
+- **Built `experiments/m5_kernels/spec_decode.py`:** lossless greedy prompt-lookup speculation. No draft model. GDN rollback replays the recurrence from recorded inputs (no second forward), and ring rollback is a pointer rewind.
+- **Result** (`bench_spec_decode.py`, fig22), 14.4K-token context:
+  - copy-heavy file rewrite: 845 tok/s, 20.6x our plain decode and 2.3x llama.cpp's best n-gram speculation (369 tok/s), with token-identical output;
+  - quoting notes: 1.09x;
+  - free text: ≤3% loss.
+  Stock mlx-lm cannot speculate on Qwen3.5: the GDN cache is not trimmable.
+- **Fairness fixes to the llama.cpp baseline:** identical prompt token ids dumped from our stream; a fresh server for every measured request, because `ngram-mod` memorizes earlier replies. The first, leaky run is kept as `results/llamacpp_spec_INVALID_leaky_thinking.json` and not used.
+- **Pages:** details in `experiments/m5-nax-kernels.md`; figures `report/figures/fig22_m5_spec_decode.png` and `fig27_m5_decode_breakdown.png`.
+- **[2026-12-01]** ENTRY.md: updated the M5 kernel page summary (speculative decoding, decode breakdown).
+
+## [2026-12-01] explore | Speculative decoding moved into the harness (lossless sampling, full ring, copy pointer)
+
+- **Added `core/harness/speculative.py` and `StreamingLLM(speculative=True, sampling=...)`.** The option is off by default. `respond()` then decodes with prompt-lookup drafts verified by the NAX ring kernels.
+  - Lossless for the harness sampler (temperature 0.7, top-p 0.8, top-k 20): point-mass speculative sampling.
+  - A copy pointer follows the source span being copied.
+  - Adaptive draft length from 16 up to 63.
+- **Tests:** `tests/test_speculative.py` has 7 tests: exact GDN rewind, the sampling rule's distribution, top-p/top-k equivalence, and prompt lookup with the copy pointer. The suite has 87 passed; the 4 errors are the pre-existing `core.env` collection errors.
+- **Measured** on the steady-state wrapped 16K Q8 ring, through `respond()` (`bench_spec_respond.py`, fig28):
+
+  | task | sampled | greedy |
+  | --- | ---: | ---: |
+  | file rewrite | 12.4× (483 tok/s) | 15.5× (626 tok/s) |
+  | quoting notes | 1.56× | 1.76× |
+  | free text | 0.99–1.02× | 0.99–1.01× |
+
+- **Decisions:**
+  - Added the copy pointer after finding that re-lookups hit unrelated n-gram repeats: acceptance went from 243/306 to 248/248.
+  - Start drafts at 16 rather than 63 so that misses are cheap.
+  - Keep the feature opt-in until the eval session decides whether to enable it.
+
+## 2026-12-01: longhorizon-ablation provenance note on the post-matrix `streaming.py` change
+
+- **Pages:** `wiki/experiments/longhorizon-ablation.md` (Machine line).
+- **Change:**
+  - The kernel session changed `core/harness/streaming.py` after the paper matrix ran, adding opt-in speculative decoding.
+  - Recorded the old and new md5 sums.
+  - Noted that the default path does not import `speculative.py`, so the GatedDeltaNet patch is inactive.
+  - Noted that the matrix-time file is not committed.
+- **Effect on results:** No results changed and nothing was rerun.
+
+## [2026-12-01] explore | llama.cpp long-stream baseline (32K–128K) and fig29
+
+- **Ingest breakdown at L=256, full 16K Q8 ring** (`ingest_component_profile.py`): 233 ms per chunk.
+  - GEMMs at 14–15 TFLOPS, i.e. at peak: MLP 77 ms, GDN projections 35 ms, FA projections 10.5 ms.
+  - Ring attention: 68 ms, about 8 TOPS on int8 NAX.
+  - GDN recurrence (MLX kernel): 18 ms.
+  - Other: about 23 ms.
+  Further ingest gains are bounded to about 1.3×, mostly from attention.
+- **Ran llama.cpp at stream depths 32K/64K/128K** (q8_0, plus f16 at 128K; `llamacpp_long_context.sh`; 5b1ba66, Q4_K_M, `-fa 1`), with peak phys_footprint sampled. Coordinated with the eval session first.
+  - At 128K, llama.cpp decodes 15.0 tok/s and ingests 203 tok/s; ours stays flat at 41 / ~1,090. That is 2.7× / 5.3×; against stock mlx-lm bf16 it is 2.8× / 4.6×.
+  - New figure `report/figures/fig29_m5_long_stream.png`, plotted with the eval session's context-sweep series.
+  - Details and caveats (bounded window vs full attention; not weight-identical) are in `experiments/m5-nax-kernels.md`.
+- **[2026-12-01]** ENTRY.md: M5 kernel page summary now mentions the harness speculative decoder and the long-stream llama.cpp comparison.
+
+## 2026-12-01: llama.cpp reference added to the long-horizon ablation
+
+- **Pages:** `wiki/experiments/longhorizon-ablation.md` (new "External reference" subsection) and `wiki/report/sections/04b_longhorizon_ablation.tex` (new paragraph after the sweep findings).
+- **Source:** llama.cpp numbers measured by the kernel session (`results/llamacpp_long_context.jsonl`).
+- **Correction checked against the raw log:** `llamacpp_long_context_footprint.log` shows each run's footprint roughly doubling in its last samples (128K q8_0 peaks at 4,789 MB, f16 at 8,631 MB). The figures reported in `m5-nax-kernels.md` are the first plateau, about half the process peak.
+- **Not edited:** their page. The kernel session was told about the discrepancy so they can correct it.
+- **[2026-12-01] Correction:** the llama.cpp long-context footprints in `experiments/m5-nax-kernels.md` were single-context plateaus mislabelled as peaks. The process peaks are 1,406 / 2,533 / 4,789 MB (q8_0 at 32K/64K/128K) and 8,631 MB (f16 at 128K). The likely cause, not verified, is a second llama-bench test context. Both values are now in the table; the eval session found the error.
+
+## 2026-12-01: llama.cpp footprint discrepancy resolved
+
+- **Pages:** `wiki/experiments/longhorizon-ablation.md` (llama.cpp subsection).
+- **Change:** The kernel session corrected `m5-nax-kernels.md` to report both the single-context plateau and the process peak. This page now points to it, notes that the peaks agree exactly, and notes that their plateau values sit 3–5% below the top of each plateau in the raw log.
+- **[2026-12-01] Rejected: chunk-staged GDN recurrence kernel** (`experiments/m5_kernels/gdn_prefill.py`). Bit-identical to MLX's packed kernel, 2.2× faster at T=16, but 0.91× at T=256; the recurrence is about 10 ms of a 233 ms ingest chunk. With this, ingest at 16K is at the hardware limit except attention (about 8 TOPS, issue-bound after 10 variants), and the remaining headroom is about 1.3×.
+- **[2026-12-01] Speculative decoding is now window-exact with a full ring.** `core/harness/speculative.py` copies out the slots a verify evicts and restores them in place on rejection, so the window always equals plain decoding's. Tests: 15 in `tests/test_speculative.py`, including bit-equal logical rings for Q8 and bf16; the suite has 95 passed. Speed re-measured, unchanged: code edit 12.4× sampled and 15.6× greedy; fig28 updated. With this, the feature has no known semantic difference from plain decoding. It is still opt-in; enabling it by default is left to the user.
+- **[2026-12-01] Rejected: layer-skipped self-drafting for free text** (`experiments/m5_kernels/self_draft_probe.py`). The best draft agrees with the full model 29–41% of the time at 20 of 25 ms per token, and cheaper drafts agree 0–18%. Free-text decode speedups need a trained draft model, which needs the user's approval for a download.
+
+## [2026-12-01] decide | Speculative decoding on by default; 0.8B draft model and int8 re-quantization rejected
+
+- **Approval:** the user approved all three pending options (user, 2026-12-01). Details are in `experiments/m5-nax-kernels.md` ("Default on; draft model and int8 re-quantization measured").
+- **Default change:** `StreamingLLM(speculative=None)` is now "auto". It is on with the ring cache and a known sampler (the default sampler, or `sampling=`); a custom `sampler=` without `sampling=` keeps it off.
+  - **Provenance for the paper matrix:** the streaming_suite call sites pin `speculative=False` (`__init__.py` kv-only stream, `profile_context.py`, `vending_bench.py`), at the eval session's request. The suite's numbers were measured with speculation off and still reproduce.
+- **Rejected as default: Qwen3.5-0.8B draft model** (downloaded, 625 MB). At the 16K steady state free text is 0.77–1.26×, about a 1.05× bound: 5.1 ms per draft token, about 0.5 accepted tokens per verify. Kept opt-in (`DraftModel`, `draft_model=`), with tests.
+- **Rejected without running: int8 re-quantization for ingest.** The measured int8 MMA bound (1.25× qmm) gives at most about 1.1× ingest, at about +1.7 GB of weights.
+- **[2026-12-01]** New figure `report/figures/fig30_m5_draft_model.png` (draft-model sweep, from `plot_spec_decode.py`).
+
+## [2026-12-01] explore | Decode gap attributed: half GEMV efficiency, half glue; no lever left
+
+- **Probe:** `experiments/m5_kernels/qmv_shape_probe.py` measures each 4-bit decode projection shape at 116–141 GB/s.
+- **Attribution:** GEMVs are about 18.6 of 23.6 ms per token. Of the ~5.7 ms gap, about 2.5 ms is GEMV efficiency (custom GEMV already rejected) and about 2.5 ms is glue (fusion already measured at +1.4%).
+- **Finding:** packing gate|up is slower per byte (119 vs 141 GB/s).
+- **Decision:** stop decode kernel work at batch 1. Remaining gains need output-changing byte cuts (user decision). Recorded in `experiments/m5-nax-kernels.md`.
+- **[2026-12-01] Correction:** the decode-gap note listed a Q4 KV cache as a remaining lever. It was already measured as no gain (40.7 vs 40.8 tok/s), and the note now says so.
+
+## 2026-12-01: restyled the long-horizon ablation figures (fig23–fig26)
+
+- **Pages:** `wiki/report/figures/fig23_longhorizon_quality.png`, `fig24_emem_axes.png`, `fig25_inrun_memory_decode.png`, `fig26_context_sweep.png`; code in `experiments/benchmarks/streaming_suite/paper_report.py`. Requested by the user.
+- **Data:** unchanged. Same result files and the same numbers.
+- **Visual changes:**
+  - Gradient canvas, with each panel on a white card.
+  - The legend is replaced by a key that shows, for each condition, which features it has (Ring-KV / Memory / REPL), with the baseline tagged BASELINE and MacJarvis tagged OURS.
+  - Hatched bars and dashed lines mark the full, growing KV cache.
+  - The quality panels have a dashed baseline line and the difference from the baseline above each bar.
+  - Run-end markers in fig25.
+  - Footprint axes are now labelled GiB, which is what the code computes (bytes/2^30); the old labels said GB.
+- **Palette:** checked for colour-vision deficiency in OKLab. The one pair that falls below the target is baseline slate vs MacJarvis violet under tritan (6.6). That is allowed because the baseline is also marked by hatching or dashes.
+
+## [2026-12-01] explore | Rejected: 3-bit weights (1.22× decode, perplexity +66%)
+
+- **Run:** `experiments/m5_kernels/lowbit_probe.py`. The 4B was re-quantized from 4-bit to 3-bit in memory.
+- **Results:** 16K decode 38.9 → 47.6 tok/s; ingest unchanged; perplexity 7.08 → 11.77; top-1 agreement with 4-bit 62.7%.
+- **Conclusion:** the byte-bound estimate is confirmed, and the route is rejected on quality. This was the last untested decode lever. Recorded in `experiments/m5-nax-kernels.md`.
+- **[2026-12-01]** New figure `report/figures/fig31_m5_limits.png`: 16K decode and ingest against the M5's bandwidth and fp16 ceilings, including llama.cpp, stock mlx-lm and the rejected 3-bit run.
+
+## [2026-12-02] explore | fp8 on the M5 neural accelerators
+
+- **Checked:** Apple's MetalPerformancePrimitives matmul header for supported operand types. No GPU run.
+- **Finding:** there is no fp8 operand type, while int8 and int4 operands are native. MLX has only fp8 conversion ops. fp8 would be storage only, and it gives no speed gain over the existing int8 (Q8) paths.
+- **Recorded in:** `experiments/m5-nax-kernels.md`, under the dtype-peak table.
+
+## [2026-12-02] explore | 16K ingest ceiling derived
+
+- **Source:** the existing ingest component profile. No GPU run.
+- **Finding:** the GEMMs (122 of 233 ms) are at 88–92% of peak. Fully optimizing the FA attention core would give about 1.15x ingest, and even free attention plus free recurrence would cap it at about 1.6x.
+- **Recorded in:** `experiments/m5-nax-kernels.md`.
+
+## [2026-12-02] explore | attention kernel limiter found; v12 rejected
+
+- **Ablation:** at 16K, the Q8 ring-prefill kernel's time is the matrix-unit calls, each set at about 7.6 TFLOPS. Loads, exp and the S exchange cost 0–10% each.
+- **Microbenchmark:** dependent NAX MMA chains need either 4 independent accumulators or about 4x the occupancy to reach peak.
+- **v12** (independent chains) ran 2–2.6x slower because of register exhaustion, and is rejected.
+- **New scripts:** `experiments/m5_kernels/fa_ablate.py`, `nax_occ.py`, `ring_prefill_v12_chains.py`.
+- **Recorded in:** `experiments/m5-nax-kernels.md`.
+
+## [2026-12-02] explore | v12b rejected
+
+- **Test:** shrinking the attention kernel's score-exchange buffer from 16 to 8 KB, to fit more threadgroups per core.
+- **Result:** 1–3%, within noise at L = 16–512. Registers, not threadgroup memory, limit occupancy.
+- **Recorded in:** the kernel-version table in `experiments/m5-nax-kernels.md`.
+
+## [2026-12-02] explore | v13 split-D quarters rejected
+
+- **Design:** halve the attention accumulator by splitting each head over 4 simdgroups.
+- **Result:** correct, but 1.25–1.5x slower than v5 at L = 16–512 (16K Q8 ring). The S exchange with its extra barrier dominates.
+- **Conclusion:** v5 remains the production kernel. Every output-preserving attention restructure tried (v7, v11, v12, v12b, v13) is slower.
+
+## 2026-12-02: renamed MacJarvis to TinyJarvis; added the external multi-turn benchmarks
+
+- **Rename** (user request): MacJarvis became TinyJarvis across code, prompts, tests, the HUD, the wiki and the report.
+  - Code identifiers: `MacJarvisAgent` → `TinyJarvisAgent`; `ui/MacJarvisHUD` → `ui/TinyJarvisHUD`; Metal kernel names `macjarvis_*` → `tinyjarvis_*`.
+  - Env vars `MACJARVIS_*` → `TINYJARVIS_*`; the old names are still read as fallbacks.
+  - `MJ−Ring` → `TJ−Ring`.
+  - Exclusions: this log and `DESIGN_LOG.md` keep their historical wording; result JSONs and figures rendered before today still say MacJarvis.
+  - Tests: the paper-harness, streaming, cu-demo, fused-decode, speculative and ring-prefill test files pass (56 tests).
+- **New page:** `experiments/longhorizon-ext-benchmarks.md`. It covers OOLONG-synth, MT-Eval and MemoryAgentBench, with adapter `multiturn_bench.py` and the matrix phase `ext`.
+- **Data:** downloaded to `experiments/benchmarks/data/{oolong_synth,mt_eval,memoryagentbench}` (gitignored).
+- **Runs:** the pilot is done; the full matrix is running.
+
+## 2026-12-02: MT-Eval harness fix (empty replies in tool conditions)
+
+- **Pages:** `experiments/longhorizon-ext-benchmarks.md`.
+- **Change:** `chat_turn` now has the no-tool fallback that `probe_without_polluting` already had.
+- **Superseded runs:** the MT-Eval cells for +Ring+Mem and TinyJarvis are set aside and will be rerun. The TinyJarvis−Ring cell was stopped after 55 s.
+
+## 2026-12-02: ext benchmarks, harness fix 2 (truncation and DetectiveQA parsing)
+- The OOLONG v1 baseline scored 0.036. Of 84 replies, 70 hit the 240-token cap before the answer line, and the DetectiveQA scorer credited stray capital letters. Added an optional `needs_final`/`final_hint` fallback to `probe_without_polluting` (default off). OOLONG now uses a 768-token cap with format checks; DetectiveQA uses a format check and stricter option parsing.
+- Superseded the v1 OOLONG runs. Rerunning DetectiveQA (`mab_lru`, merged by `paper_report`), OOLONG ×5 and the 3 MT-Eval memory cells.
+- Updated `experiments/longhorizon-ext-benchmarks.md`.
+
+## 2026-12-02: ext benchmarks paused (user request)
+- Stopped the v2 reruns. Done: MT-Eval ×5 and DetectiveQA for the baseline and +Ring. Left: DetectiveQA for no_repl, full and full_unbounded, and OOLONG ×5.
+- Added a TODO with the resume command to `experiments/longhorizon-ext-benchmarks.md`. Deleted the interrupted no_repl DetectiveQA log, since that cell reruns.
+
+## 2026-12-02: ext benchmarks, interim results
+- Wrote interim Results for MT-Eval (all 5 conditions) and MAB (3-competency macro AR/CR/TTL, with paired bootstrap) into `experiments/longhorizon-ext-benchmarks.md`. OOLONG and 3 DetectiveQA cells are still TODO.
+- Fixed `paper_report._load_ext`: the DetectiveQA merge had been inserted into `_load` (the main-paper loader), where it did nothing.
+

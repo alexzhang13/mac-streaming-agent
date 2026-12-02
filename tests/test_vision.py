@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 from mlx.utils import tree_flatten
 
-from core.agent import AgentEnvironment, MacJarvisAgent
+from core.agent import AgentEnvironment, TinyJarvisAgent
 from core.agent.tools import Toolbox, tools_for
 from core.env import CaptureBudget, MacEnvironment, MacObserverClient, ObservationStore
 from core.env.schema import Permissions, WindowBounds, WindowInfo
@@ -344,7 +344,7 @@ def test_agent_latest_n_screenshots_and_view_image_tool(tiny_llm, tmp_path: Path
         assert "view_image" in [t["function"]["name"] for t in tools_for(with_vision=True)]
 
         with AgentEnvironment(enable_screen=False, memory=mem, save_images=True) as env:
-            agent = MacJarvisAgent(
+            agent = TinyJarvisAgent(
                 env,
                 with_llm=True,
                 with_vision=True,

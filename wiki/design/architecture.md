@@ -27,9 +27,9 @@ flowchart TD
         strats[5 Discrete Strategies\nS0 FULL_BURST .. S4 EVICT_COLD]
     end
 
-    subgraph agent [Agent & Minimal HUD — core/agent/ & ui/MacJarvisHUD/]
-        loop[MacJarvisAgent Loop\nStreamingLLM + dry-run prototype]
-        hud[MacJarvisHUD\nTop-Right Notification + Top-Left DEBUG MODE]
+    subgraph agent [Agent & Minimal HUD — core/agent/ & ui/TinyJarvisHUD/]
+        loop[TinyJarvisAgent Loop\nStreamingLLM + dry-run prototype]
+        hud[TinyJarvisHUD\nTop-Right Notification + Top-Left DEBUG MODE]
     end
 
     user -- screen & app activity --> screen
@@ -52,8 +52,8 @@ flowchart TD
 | `core/monitor/` | Zero-root hardware telemetry (`SensorMonitor`, `HardwareProfile`, `SystemMetrics`) exposing the 5 core metrics with graceful degradation. |
 | `core/control/` | 5 discrete strategies (`strategies.py`) and swappable Mac-agnostic `AdaptivePolicy` (`policy.py`). |
 | `core/harness/` & `core/runtime/` | `StreamingLLM` bounded KV cache and MLX model loaders. |
-| `core/agent/` | `AgentEnvironment` (composes `core/env/` + `core/monitor/`), `MacJarvisAgent` loop, and `python -m core.agent` CLI. |
-| `ui/MacJarvisHUD/` | Minimalist native SwiftUI floating HUD: top-right notification pill + top-left `DEBUG MODE` 5-metric card + menu bar toggle. |
+| `core/agent/` | `AgentEnvironment` (composes `core/env/` + `core/monitor/`), `TinyJarvisAgent` loop, and `python -m core.agent` CLI. |
+| `ui/TinyJarvisHUD/` | Minimalist native SwiftUI floating HUD: top-right notification pill + top-left `DEBUG MODE` 5-metric card + menu bar toggle. |
 
 ## Design pages
 

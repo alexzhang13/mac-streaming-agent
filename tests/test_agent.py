@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import mlx.core as mx
 import pytest
 
-from core.agent import AgentEnvironment, MacJarvisAgent
+from core.agent import AgentEnvironment, TinyJarvisAgent
 from core.agent.tools import parse_calls, spoken
 from core.control import Strategy
 from core.control.policy import NormalizedPressure, PolicyDecision
@@ -72,7 +72,7 @@ class Policy:
         pass
 
 
-class Scripted(MacJarvisAgent):
+class Scripted(TinyJarvisAgent):
     """The agent, with each reply's tokens taken from `script` in place of sampling."""
 
     script: deque

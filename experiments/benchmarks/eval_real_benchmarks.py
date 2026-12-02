@@ -1,4 +1,4 @@
-"""Simple Real-Dataset Eval Harness for MacJarvis: BABILong + LongMemEval-S.
+"""Simple Real-Dataset Eval Harness for TinyJarvis: BABILong + LongMemEval-S.
 
 Keeps the harness intentionally minimal and transparent:
   1. `SimpleStreamingAgent` wraps ONLY:
@@ -240,7 +240,7 @@ def run_babilong(model, tokenizer, tasks: tuple[str, ...], lengths: tuple[str, .
                 q = ex["question"].strip()
                 tgt = ex["target"].strip()
 
-                # Index all chunks in SQLite FTS5 (simulating real MacJarvis background store)
+                # Index all chunks in SQLite FTS5 (simulating real TinyJarvis background store)
                 with tempfile.TemporaryDirectory() as td:
                     store = ObservationStore(Path(td) / "babi.db")
                     for ci, (lbl, txt) in enumerate(chunks):
@@ -378,7 +378,7 @@ def run_longmemeval(
     print("=" * 78)
 
     sys_prompt = (
-        "You are MacJarvis, a local personal memory assistant. Answer the user's question concisely in 1-2 sentences "
+        "You are TinyJarvis, a local personal memory assistant. Answer the user's question concisely in 1-2 sentences "
         "using ONLY the provided past conversation history. Later dates override earlier dates. "
         "If the information was never mentioned in the history, reply: 'Not mentioned in your history.'"
     )

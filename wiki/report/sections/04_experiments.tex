@@ -1,7 +1,7 @@
 \section{Experiments}
 \label{sec:experiments}
 
-We evaluate the core runtime contention characteristics, mitigation levers, and closed-loop adaptive controller of \macjarvis{} using a real locally cached StreamingLLM on consumer Apple Silicon hardware. Detailed zero-root telemetry verification, early pre-model probes, environment sensing architecture, and Apple Vision OCR benchmarks are provided in Appendices~\ref{app:telemetry}--\ref{app:env-bench}.
+We evaluate the core runtime contention characteristics, mitigation levers, and closed-loop adaptive controller of \tinyjarvis{} using a real locally cached StreamingLLM on consumer Apple Silicon hardware. Detailed zero-root telemetry verification, early pre-model probes, environment sensing architecture, and Apple Vision OCR benchmarks are provided in Appendices~\ref{app:telemetry}--\ref{app:env-bench}.
 
 \subsection{Experimental Testbed and Reproducibility}
 \label{sec:exp-setup}
@@ -238,7 +238,7 @@ Three findings stand out across the four runtimes:
 \subsection{Experiment 8: 3-Regime Concurrent Sub-Agent Routing ($B > 1$)}
 \label{sec:exp-subagents}
 
-In \macjarvis{}, $B>1$ inference arises specifically from \textbf{concurrent RLM sub-agents} whose active concurrency $B \le 8$ and per-slot KV budgets (e.g., Main Agent Slot~0 at $8{,}192$ tokens plus ephemeral Sub-Agent Slots~1--7 at $2{,}048$ tokens) are controlled by the agent harness. Rather than compromising $B=1$ latency or forcing a single batch kernel across all $B$, \texttt{SubAgentRouter.swift} + \texttt{BatchShaders.swift} manage one static heterogeneous slot pool and explicitly route each step across \textbf{three Metal kernel regimes} with zero state copy on dynamic join/leave:
+In \tinyjarvis{}, $B>1$ inference arises specifically from \textbf{concurrent RLM sub-agents} whose active concurrency $B \le 8$ and per-slot KV budgets (e.g., Main Agent Slot~0 at $8{,}192$ tokens plus ephemeral Sub-Agent Slots~1--7 at $2{,}048$ tokens) are controlled by the agent harness. Rather than compromising $B=1$ latency or forcing a single batch kernel across all $B$, \texttt{SubAgentRouter.swift} + \texttt{BatchShaders.swift} manage one static heterogeneous slot pool and explicitly route each step across \textbf{three Metal kernel regimes} with zero state copy on dynamic join/leave:
 \begin{enumerate}
   \item \textbf{Route 1 ($B=1$):} Dispatches the fused single-agent scalar kernels (\texttt{Shaders.swift}) directly on that slot's buffer slice.
   \item \textbf{Route 2 ($B=2$--$4$):} Dispatches compile-time unrolled register-resident weight-sharing kernels (\texttt{qmv4\_small\_*\_b\{2..4\}}), reading each 4-bit weight word once and keeping \texttt{acc[0..B-1]} strictly in registers (zero thread-local stack spills, avoiding the 62--75\% column waste of an $8\times 8$ MMA tile at $B=2$--$3$).
@@ -255,7 +255,7 @@ Heterogeneous per-slot GDN recurrence and Ring-SDPA (\texttt{BF16} and \texttt{Q
 \toprule
 \textbf{Configuration} & \textbf{Route / Engine} & \textbf{Step (ms)} & \textbf{Per-Agent} & \textbf{Aggregate} & \textbf{Speedup} & \textbf{Dirty RAM} \\
 \midrule
-\multicolumn{7}{@{}l}{\emph{Quiet GPU ($<2$\,W) --- Heterogeneous MacJarvis Pool (Main@8K + $(B-1)$ Sub-Agents@2K)}} \\
+\multicolumn{7}{@{}l}{\emph{Quiet GPU ($<2$\,W) --- Heterogeneous TinyJarvis Pool (Main@8K + $(B-1)$ Sub-Agents@2K)}} \\
 $B=1$ (Main@8K) & \texttt{B=1\_single\_agent} & 14.85 & 67.3\,tok/s & 67.3\,tok/s & $1.00\times$ & 434.5\,MiB \\
 $B=2$ (Main@8K + 1 Sub@2K) & \texttt{B=2\_small\_batch} & \textbf{14.67} & \textbf{68.2\,tok/s} & \textbf{136.3\,tok/s} & \textbf{$2.02\times$} & 434.7\,MiB \\
 $B=4$ (Main@8K + 3 Sub@2K) & \texttt{B=4\_small\_batch} & 23.66 & 42.3\,tok/s & 169.0\,tok/s & $2.51\times$ & 434.9\,MiB \\
@@ -276,7 +276,7 @@ Ollama 0.40 (FA + \texttt{q8\_0}, short) & 1 agent (baseline) & 53.30 & 18.8\,to
 \begin{figure}[H]
   \centering
   \includegraphics[width=0.98\textwidth]{figures/fig8_subagent_router_scaling.png}
-  \caption{Experiment 8: 3-regime \texttt{SubAgentRouter} scaling across $B=1$--$8$ on quiet GPU (A), realistic heterogeneous MacJarvis pools with single-agent dirty RAM baselines from \texttt{llama.cpp}, MLX, and Ollama (B), and contended $33$\,W GPU scaling plotted directly against \texttt{llama.cpp 1.1.0} ($11.5$\,tok/s) and Ollama 0.40 ($18.8$\,tok/s) single-agent baselines (C).}
+  \caption{Experiment 8: 3-regime \texttt{SubAgentRouter} scaling across $B=1$--$8$ on quiet GPU (A), realistic heterogeneous TinyJarvis pools with single-agent dirty RAM baselines from \texttt{llama.cpp}, MLX, and Ollama (B), and contended $33$\,W GPU scaling plotted directly against \texttt{llama.cpp 1.1.0} ($11.5$\,tok/s) and Ollama 0.40 ($18.8$\,tok/s) single-agent baselines (C).}
   \label{fig:exp8}
 \end{figure}
 
@@ -285,7 +285,7 @@ Running a second concurrent sub-agent alongside the 8K main agent is effectively
 \subsection{Experiment 9: Fixed-Budget Ring KV and Unified-Memory Data Movement}
 \label{sec:exp-ring-kv}
 
-Because \macjarvis{} runs continuously with multimodal screen sensing, we keep the $636$\,MiB \texttt{Qwen35VisionTower} resident in memory and pack the compact system prompt and tool schemas ($1{,}053$--$1{,}239$ sink tokens) inside a single pre-allocated fixed-capacity KV buffer (\texttt{8K}, \texttt{16K}, or \texttt{32K}). Rather than focusing on one-shot prefill, we evaluate continuous decode latency, peak process RAM (\texttt{ri\_phys\_footprint}), transient GPU allocation spikes, and cumulative unified-memory (\texttt{DRAM $\leftrightarrow$ GPU}) traffic across four methods using consistent short legend names throughout Figures~\ref{fig:exp9}--\ref{fig:exp10}:
+Because \tinyjarvis{} runs continuously with multimodal screen sensing, we keep the $636$\,MiB \texttt{Qwen35VisionTower} resident in memory and pack the compact system prompt and tool schemas ($1{,}053$--$1{,}239$ sink tokens) inside a single pre-allocated fixed-capacity KV buffer (\texttt{8K}, \texttt{16K}, or \texttt{32K}). Rather than focusing on one-shot prefill, we evaluate continuous decode latency, peak process RAM (\texttt{ri\_phys\_footprint}), transient GPU allocation spikes, and cumulative unified-memory (\texttt{DRAM $\leftrightarrow$ GPU}) traffic across four methods using consistent short legend names throughout Figures~\ref{fig:exp9}--\ref{fig:exp10}:
 
 \begin{itemize}
   \item \textbf{Dynamic Sink (BF16):} Baseline \texttt{SinkCache} paired with stock \texttt{mlx\_lm} attention (\texttt{mx.fast.scaled\_dot\_product\_attention}). Stores RoPE-rotated keys in BF16 and grows dynamically in $256$-token blocks; on every wrap eviction it copies, concatenates, and re-rotates the entire sliding window.

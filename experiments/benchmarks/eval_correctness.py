@@ -1,4 +1,4 @@
-"""Graded Correctness Benchmark for MacJarvis (LongMemEval + RULER 5-Axis Taxonomy).
+"""Graded Correctness Benchmark for TinyJarvis (LongMemEval + RULER 5-Axis Taxonomy).
 
 Evaluates whether the agent actually captures, retains, updates, synthesizes, and
 correctly answers on-the-fly questions across two real tests on `Qwen3.5-4B-MLX-4bit`:
@@ -7,7 +7,7 @@ correctly answers on-the-fly questions across two real tests on `Qwen3.5-4B-MLX-
     Compares 3 architectures head-to-head on exact accuracy, RAG latency, TPS, and RAM:
       A1. StreamingLLM Alone (4K SinkCache, no RAG)
       A2. StreamingLLM (4K) + Naive BM25 RAG (top-3 unranked, no timestamps/timeline)
-      A3. MacJarvis Full (StreamingLLM 4K + Chronological RAG + Multi-Hop + Timeline)
+      A3. TinyJarvis Full (StreamingLLM 4K + Chronological RAG + Multi-Hop + Timeline)
 
     5 Evaluation Categories (4 graded questions each = 20 total):
       1. single_fact      — Needle-in-a-Haystack evicted far past the 4K KV window
@@ -16,7 +16,7 @@ correctly answers on-the-fly questions across two real tests on `Qwen3.5-4B-MLX-
       4. temporal         — Chronological ordering & app transition timeline
       5. abstention       — Unseen facts + secrets scrubbed by PrivacyPolicy (must abstain)
 
-  Part 2 — End-to-End Pixels-to-Answer OCR Eval (FakeNotion -> MacObserver -> MacJarvis):
+  Part 2 — End-to-End Pixels-to-Answer OCR Eval (FakeNotion -> MacObserver -> TinyJarvis):
     Renders 6 Notion pages in the live `FakeNotion` SwiftUI window, captures pixels via
     real ScreenCaptureKit + Apple Vision `.fast` OCR, indexes in SQLite FTS5, and grades
     6 on-the-fly questions (single-fact, knowledge update, multi-hop, abstention).
@@ -501,8 +501,8 @@ def _retrieve_naive_bm25(store: ObservationStore, question: str, limit: int = 3)
     return "\n\n".join(blocks), dt_ms
 
 
-def _retrieve_macjarvis_chrono(store: ObservationStore, q: EvalQuestion) -> tuple[str, float]:
-    """A3: MacJarvis retrieval — chronological FTS5 RAG + multi-hop sub-queries + session timeline."""
+def _retrieve_tinyjarvis_chrono(store: ObservationStore, q: EvalQuestion) -> tuple[str, float]:
+    """A3: TinyJarvis retrieval — chronological FTS5 RAG + multi-hop sub-queries + session timeline."""
     t0 = time.perf_counter()
     seen_ids: set[int] = set()
     collected: list[dict[str, Any]] = []
@@ -590,7 +590,7 @@ def run_part1_long_horizon(model, tokenizer, dataset_path: Path | None = None) -
     mx.set_cache_limit(256 * 1024 * 1024)
     mx.clear_cache()
     sys_prompt = (
-        "You are MacJarvis, a precise local macOS assistant. Answer the user's question in 1-2 concise sentences "
+        "You are TinyJarvis, a precise local macOS assistant. Answer the user's question in 1-2 concise sentences "
         "using ONLY the observed desktop history. If later observations update an earlier value, report ONLY the latest value. "
         "If the information was never observed or was redacted for privacy, explicitly reply: 'Not observed in your desktop history.'"
     )
@@ -632,7 +632,7 @@ def run_part1_long_horizon(model, tokenizer, dataset_path: Path | None = None) -
                 prompt = f"Retrieved history:\n{ctx}\n\nQuestion: {q.question}"
                 ans, lat_s, tps = _fresh_qa_reply(model, tokenizer, sys_prompt, prompt, max_tokens=90)
             else:
-                ctx, rag_ms = _retrieve_macjarvis_chrono(store, q)
+                ctx, rag_ms = _retrieve_tinyjarvis_chrono(store, q)
                 prompt = f"{ctx}\n\nQuestion: {q.question}\nAnswer concisely:"
                 ans, lat_s, tps = _fresh_qa_reply(model, tokenizer, sys_prompt, prompt, max_tokens=90)
 
@@ -679,7 +679,7 @@ def run_part1_long_horizon(model, tokenizer, dataset_path: Path | None = None) -
         "architectures": {
             "A1_streaming_alone": _eval_architecture("A1_streaming_alone"),
             "A2_naive_bm25_rag": _eval_architecture("A2_naive_bm25_rag"),
-            "A3_macjarvis_chrono_rag": _eval_architecture("A3_macjarvis_chrono_rag"),
+            "A3_tinyjarvis_chrono_rag": _eval_architecture("A3_tinyjarvis_chrono_rag"),
         },
     }
     del stream_a1
@@ -775,7 +775,7 @@ def run_part2_end_to_end_ocr(model, tokenizer) -> dict[str, Any]:
         fn.stop()
 
     sys_prompt = (
-        "You are MacJarvis, a local macOS assistant. Answer in 1-2 concise sentences using ONLY the retrieved "
+        "You are TinyJarvis, a local macOS assistant. Answer in 1-2 concise sentences using ONLY the retrieved "
         "screen observations. Later observations override earlier ones. If info was never observed or was redacted, "
         "say 'Not observed in your desktop history.'"
     )
@@ -783,7 +783,7 @@ def run_part2_end_to_end_ocr(model, tokenizer) -> dict[str, Any]:
     assert env.store is not None
     per_q = []
     for q in e2e_questions:
-        ctx, rag_ms = _retrieve_macjarvis_chrono(env.store, q)
+        ctx, rag_ms = _retrieve_tinyjarvis_chrono(env.store, q)
         ans, lat_s, tps = _fresh_qa_reply(model, tokenizer, sys_prompt, f"{ctx}\n\nQuestion: {q.question}\nAnswer:", max_tokens=80)
         ok, note = grade_answer(q, ans)
         per_q.append({

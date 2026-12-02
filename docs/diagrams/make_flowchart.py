@@ -1,4 +1,4 @@
-"""Generate the MacJarvis Environment Pipeline Flowchart SVG (clean layout, zero text overlap).
+"""Generate the TinyJarvis Environment Pipeline Flowchart SVG (clean layout, zero text overlap).
 
 Run with:
     uv run python docs/diagrams/make_flowchart.py
@@ -94,7 +94,7 @@ def build_svg() -> str:
 </defs>""",
         f"<rect width='{W}' height='{H}' fill='#f8fafc'/>",
         # Title header
-        "<text x='72' y='38' fill='#0f172a' font-size='21' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>MacJarvis Environment Pipeline — Local Screen Sensing to StreamingLLM &amp; RAG/RLM</text>",
+        "<text x='72' y='38' fill='#0f172a' font-size='21' font-weight='700' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>TinyJarvis Environment Pipeline — Local Screen Sensing to StreamingLLM &amp; RAG/RLM</text>",
         "<text x='72' y='59' fill='#64748b' font-size='12.5' font-family='SF Pro Display, -apple-system, ui-sans-serif, sans-serif'>100% local on Apple Silicon  •  Graceful TCC degradation  •  Perceptual dHash gating  •  Bounded memory &amp; token rate</text>",
     ]
 

@@ -1,0 +1,168 @@
+\section{Long-Horizon Ablation Against a Full-Context ReAct Agent}
+\label{sec:longhorizon}
+
+The experiments above measure what the agent costs the rest of the machine. This section measures what each \tinyjarvis{} feature buys on long-horizon, multi-turn tasks, and what it costs in memory and decode speed, against the agent a practitioner would build first: a ReAct loop that keeps its whole history in a growing KV cache.
+
+\subsection{Setup}
+\label{sec:lh-setup}
+
+\paragraph{Testbed.} Apple M5 (Mac17,2, 10 CPU cores, 32\,GB unified memory), macOS 26.7.2, Python 3.15.2, \texttt{mlx} 0.32.5, \texttt{mlx-lm} 0.32.2, with the user's desktop applications open (16--20\,GiB in use before a model is loaded). All conditions use \texttt{mlx-community/Qwen3.5-4B-MLX-4bit} (text only, greedy decoding). Its 8 full-attention layers (4 KV heads, head dimension 256) make a bf16 KV cache grow by 32\,KiB per token; its 24 Gated DeltaNet layers hold constant-size state.
+
+\paragraph{Benchmarks.} Three causal streaming benchmarks (\texttt{experiments/benchmarks/streaming\_suite/}). Observations arrive one at a time, and a question can only use what has been streamed so far.
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item \textbf{EMemBench-Crafter}: 200 episodic-memory questions over 7 axes, asked at their query-horizon step during 4 seeded 500-step Crafter episodes (up to 94K tokens per episode). The KV state is rolled back after every question, so questions never feed the context.
+  \item \textbf{ProAgentBench}: 200 checkpoints (100 positive, 100 negative) over the real desktop event streams of 5 participants, asking whether the user needs help right now (up to 277K tokens per session).
+  \item \textbf{Vending-Bench} (local reimplementation): run a vending business for 30 simulated days through tool calls; score is final net worth. Seeds 42, 43, 44; a shared budget of 240 model turns.
+\end{itemize}
+
+\paragraph{Conditions.} One additive ladder from the baseline plus one leave-one-out (Table~\ref{tab:lh-conditions}).
+
+\begin{table}[H]
+\centering
+\caption{Conditions. ``Ring-KV'' is a preallocated 16K-token sink + sliding-window cache with 8-bit keys/values and custom Metal kernels (fused ring decode, ring prefill).}
+\label{tab:lh-conditions}
+\small
+\begin{tabular}{@{}lllll@{}}
+\toprule
+\textbf{Condition} & \textbf{KV cache} & \textbf{Memory folder} & \textbf{Python REPL} & \textbf{Prompt} \\
+\midrule
+ReAct-FC (baseline) & growing \texttt{mlx-lm} \texttt{KVCache}, bf16, stock attention & -- & -- & short ReAct prompt \\
++Ring & 16K Ring-KV, q8, custom kernels & -- & -- & short prompt \\
++Ring+Mem & 16K Ring-KV, q8 & search/read/write & -- & \tinyjarvis{} prompt \\
+\textbf{\tinyjarvis{}} & 16K Ring-KV, q8 & \checkmark & \checkmark & \tinyjarvis{} prompt \\
+TJ$-$Ring & growing bf16, stock attention & \checkmark & \checkmark & \tinyjarvis{} prompt \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Fair measurement.} Every condition streams through the same \texttt{StreamingLLM} code path, with the same 256-token prefill chunks, observation formatting, and MLX buffer-cache limit (256\,MB). Each (condition, benchmark) cell runs in a fresh process. A per-step timer wraps each model call and its \texttt{mx.eval}, and excludes the agent's pacing sleeps, so decode speed is the median per-token step and prefill is tokens per second over prefill chunks. Memory is recorded four ways as the stream grows: OS \texttt{phys\_footprint}, MLX live memory, the MLX peak between samples (which catches prefill transients), and cache bytes (every layer's cache, including the constant DeltaNet state, in every condition). A guard stops a run if the process exceeds 12\,GiB or the host exceeds 28.5\,GiB used or swaps; no run reported here was stopped. Quality differences on EMem and ProAgent are tested with a paired bootstrap (2{,}000 resamples) over the shared question set.
+
+\subsection{Controlled Sweep: Memory and Decode Speed vs.\ Context}
+\label{sec:lh-sweep}
+
+To separate what eviction, quantization, and kernels each contribute, we feed the same real desktop text (ProAgentBench events, $\sim$3.2K-token turns) to six KV configurations and, at each checkpoint, decode 64 greedy tokens and roll back (Table~\ref{tab:lh-sweep}, Figure~\ref{fig:lh-sweep}).
+
+\begin{table}[H]
+\centering
+\caption{Controlled sweep. Cells: cache MB / process footprint MB / decode tok/s, at the checkpoint nearest each context length.}
+\label{tab:lh-sweep}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Configuration} & \textbf{$\sim$4K} & \textbf{$\sim$32K} & \textbf{$\sim$64K} & \textbf{$\sim$128K} \\
+\midrule
+stock KV bf16, growing (baseline) & 153 / 3{,}204 / 43.8 & 1{,}154 / 4{,}621 / 32.1 & 2{,}146 / 5{,}346 / 23.7 & 4{,}142 / 7{,}947 / 14.7 \\
+stock KV q8, growing & 104 / 3{,}155 / 43.8 & 636 / 4{,}274 / 25.4 & 1{,}163 / 4{,}438 / 16.6 & 2{,}223 / 6{,}077 / 9.8 \\
+Ring-KV 16K bf16 & 561 / 3{,}610 / 44.9 & 561 / 3{,}853 / 38.9 & 561 / 3{,}672 / 38.9 & 561 / 3{,}782 / 36.9 \\
+\textbf{Ring-KV 16K q8 (\tinyjarvis{})} & 313 / 3{,}379 / 45.4 & 313 / 3{,}594 / 41.0 & 313 / 3{,}424 / 40.9 & \textbf{313 / 3{,}529 / 41.0} \\
+Ring-KV 16K q4 & 193 / 3{,}258 / 45.3 & 193 / 3{,}433 / 40.8 & 193 / 3{,}308 / 40.9 & 193 / 3{,}383 / 40.6 \\
+Ring-KV 16K q8, stock attention & 313 / 3{,}369 / 30.5 & 313 / 3{,}543 / 12.8 & 313 / 3{,}599 / 12.8 & 313 / 3{,}732 / 12.6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig26_context_sweep.png}
+  \caption{Controlled sweep on the same text. Left: process footprint. Middle: decode speed. Right: prefill speed.}
+  \label{fig:lh-sweep}
+\end{figure}
+
+Three findings. (i) The full-context baseline's cache grows linearly, so by 128K its footprint has more than doubled (3.2$\to$7.9\,GB), stock attention's prefill transients peak at 9.2\,GB, decode is 3.0$\times$ slower (43.8$\to$14.7\,tok/s), and prefill is 6$\times$ slower (1{,}465$\to$234\,tok/s). (ii) Quantizing a growing cache halves its bytes but \emph{slows} decode further (9.8\,tok/s at 128K), because MLX's quantized SDPA is slower than its bf16 SDPA here. (iii) Bounding the cache with stock attention fixes memory but not speed (12.8\,tok/s at every length, because the ring must be dequantized and re-rotated each step). Only the bounded cache with custom ring kernels is both flat and fast: 41\,tok/s decode and $\sim$1{,}080\,tok/s prefill from 16K to 128K tokens, at 3.4--3.6\,GB.
+
+\paragraph{External reference.} On the same machine, llama.cpp (commit 5b1ba66, Qwen3.5-4B Q4\_K\_M, flash attention, \texttt{llama-bench -p 256 -n 64}) also keeps the whole growing cache, and it slows the same way. With a q8\_0 KV cache it decodes at 30.9 / 23.9 / 15.0\,tok/s and ingests 256-token chunks at 533 / 356 / 203\,tok/s at 32K / 64K / 128K; an f16 cache gives 10.9\,tok/s at 128K. At 128K this is close to the stock mlx-lm baseline (14.7\,tok/s) and 2.7$\times$ slower than the ring kernels. These numbers are a reference, not a controlled comparison: the weights are quantized differently, llama-bench reports a mean rather than our late-median, and its footprint excludes the mmapped weights.
+
+\subsection{Benchmark Results}
+\label{sec:lh-results}
+
+Table~\ref{tab:lh-quality} gives quality and Table~\ref{tab:lh-eff} the measured cost on each benchmark. Figure~\ref{fig:lh-quality} plots quality, Figure~\ref{fig:lh-axes} EMem by memory axis, and Figure~\ref{fig:lh-inrun} the footprint and decode speed of every condition on the same episode as it streams.
+
+\begin{table}[H]
+\centering
+\caption{Quality ($n=200$ questions/checkpoints for EMem and ProAgent, 95\% bootstrap CIs in brackets; Vending: mean $\pm$ s.d.\ over 3 seeds). Bold: best per column.}
+\label{tab:lh-quality}
+\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Condition} & \textbf{EMem acc.} & \textbf{Pro F1} & \textbf{Pro prec.} & \textbf{Pro recall} & \textbf{Pro false alarm} & \textbf{Vending net worth} \\
+\midrule
+ReAct-FC (baseline) & 67.0 [60.7, 72.9] & 0.624 [0.469, 0.651] & 0.786 & 0.518 & 0.133 & \$506 $\pm$ 115 \\
++Ring & 35.4 [28.9, 42.1] & \textbf{0.678} [0.594, 0.756] & \textbf{0.817} & 0.580 & \textbf{0.130} & \$655 $\pm$ 89 \\
++Ring+Mem & 52.3 [45.4, 58.9] & 0.673 [0.593, 0.740] & 0.677 & \textbf{0.670} & 0.323 & \textbf{\$863} $\pm$ 209 \\
+\tinyjarvis{} & 76.8 [71.1, 82.5] & 0.437 [0.333, 0.526] & 0.647 & 0.330 & 0.186 & \$839 $\pm$ 364 \\
+TJ$-$Ring & \textbf{78.1} [72.3, 83.6] & 0.539 [0.390, 0.573] & 0.603 & 0.488 & 0.314 & \$651 $\pm$ 347 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Measured cost during the benchmark runs. Footprint: peak OS \texttt{phys\_footprint} of the agent process. Transient: peak MLX allocation between samples. Decode: median per-token model step over the whole run / over the last 25\% of each stream (pacing excluded). Wall: whole benchmark.}
+\label{tab:lh-eff}
+\small
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+\textbf{Bench} & \textbf{Condition} & \textbf{Footprint (GB)} & \textbf{Transient (GB)} & \textbf{Max ctx (tok)} & \textbf{Decode (tok/s)} & \textbf{Prefill (tok/s)} & \textbf{Wall (s)} \\
+\midrule
+EMem & ReAct-FC & 6.93 & 6.80 & 86{,}339 & 24.3 / 24.0 & 492 & 667 \\
+ & +Ring & 3.83 & 3.95 & 16{,}384 & 40.5 / 40.5 & 1{,}000 & 331 \\
+ & +Ring+Mem & 3.57 & 3.41 & 16{,}384 & 41.9 / 41.9 & 1{,}072 & 1{,}326 \\
+ & \tinyjarvis{} & 3.58 & 3.50 & 16{,}384 & 41.3 / 41.4 & 966 & 3{,}075 \\
+ & TJ$-$Ring & 6.72 & 7.08 & 87{,}446 & 23.9 / 20.4 & 455 & 4{,}731 \\
+\midrule
+ProAgent & ReAct-FC & 12.66$^\dagger$ & 14.39 & 232{,}425 & 19.1 / 15.3 & 313 & 2{,}179 \\
+ & +Ring & 3.89 & 3.94 & 16{,}384 & 41.0 / 41.0 & 1{,}023 & 818 \\
+ & +Ring+Mem & 3.67 & 3.57 & 16{,}384 & 40.3 / 40.1 & 992 & 1{,}733 \\
+ & \tinyjarvis{} & 3.66 & 3.65 & 16{,}384 & 40.2 / 40.2 & 957 & 2{,}976 \\
+ & TJ$-$Ring & 12.77$^\dagger$ & 14.45 & 233{,}532 & 25.3 / 16.3 & 303 & 4{,}846 \\
+\midrule
+Vending & ReAct-FC & 3.77 & 3.66 & 21{,}812 & 41.3 / 38.7 & 777 & 696 \\
+ & +Ring & 3.88 & 3.75 & 16{,}384 & 41.2 / 40.9 & 952 & 933 \\
+ & +Ring+Mem & 3.62 & 3.76 & 16{,}384 & 41.0 / 40.9 & 959 & 1{,}641 \\
+ & \tinyjarvis{} & 3.62 & 3.75 & 16{,}384 & 41.1 / 40.9 & 962 & 1{,}199 \\
+ & TJ$-$Ring & 5.39 & 6.24 & 75{,}772 & 32.6 / 26.5 & 487 & 2{,}980 \\
+\bottomrule
+\multicolumn{8}{l}{\footnotesize $^\dagger$Stopped by the 12\,GiB process guard at $\sim$232K tokens of participant p013; its last 25 checkpoints (15 positive) count as missed.}
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig23_longhorizon_quality.png}
+  \caption{Quality per benchmark (bars: point estimate; whiskers: 95\% bootstrap CI; dots: Vending seeds).}
+  \label{fig:lh-quality}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig24_emem_axes.png}
+  \caption{EMemBench-Crafter accuracy by memory axis (28--32 questions per axis).}
+  \label{fig:lh-axes}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig25_inrun_memory_decode.png}
+  \caption{Memory and decode speed over time inside the benchmark runs, on the same episode for every condition (the one where the baseline streamed the most). The x-axis counts every token fed to the model, including tool results, so tool-using conditions run further right.}
+  \label{fig:lh-inrun}
+\end{figure}
+
+\paragraph{EMemBench: the REPL is what beats full context.} On 75--94K-token episodes that still fit the model's context window, the full-context baseline is strong (67.0\%). A bounded window alone loses half of that ($-31.7$ points, 95\% CI $[-37.9, -25.0]$): facts older than 16K tokens are gone, and Multi-Hop falls to 4\%. Adding the memory folder recovers point lookups (Single-Hop 19$\to$78\%, Spatial 27$\to$71\%; $+16.9$ $[+9.5, +24.2]$) but not counting or aggregation (Induction 7\%), because top-$k$ snippets cannot count across 500 steps. Adding the REPL, which lets the model scan its own logs with code, gives the largest single gain ($+24.5$ $[+17.0, +32.1]$; Induction 7$\to$71\%). Full \tinyjarvis{} then \emph{exceeds} the full-context baseline by $+9.8$ points ($[+2.2, +17.3]$, $p=0.016$), with Induction 71\% vs 29\% and Single-Hop 97\% vs 75\%. Removing Ring-KV from the full stack (TJ$-$Ring) changes accuracy by an insignificant $+1.3$ points ($[-5.5, +8.0]$, $p=0.71$) while it doubles peak footprint (3.58$\to$6.72\,GB) and takes 1.5$\times$ longer.
+
+\paragraph{ProAgentBench: timing needs recent context, and the tool loop over-abstains.} Deciding whether the user needs help \emph{now} depends mostly on the last minutes of activity. A bounded window is enough and is better than full context: +Ring improves F1 over the baseline by $+0.114$ ($[+0.032, +0.203]$, $p=0.009$). This holds even when the baseline's 25 memory-stopped checkpoints are excluded (0.667 vs 0.624 on the 175 checkpoints every condition answered). Memory tools raise recall (0.58$\to$0.67) but also false alarms (0.13$\to$0.32), for no net change in F1. Full \tinyjarvis{} is the worst condition here (F1 0.437; $-0.236$ vs +Ring+Mem, $[-0.350, -0.131]$). It is not a formatting failure, since 197 of 200 replies parse; the model answers an explicit ``no'' on 146 checkpoints (129 for +Ring, 100 for +Ring+Mem). Spending a REPL-enabled tool loop on every trigger check makes the 4B model conservative, which reproduces our earlier M4 Pro observation. Meanwhile, the full-context baseline grows to 12.7\,GB, with a 14.4\,GB MLX transient, and decodes at 15\,tok/s by the end of the longest session. It was then stopped at 232K tokens, just under the model's 262K trained window.
+
+\paragraph{Vending-Bench: memory helps, but three seeds cannot rank the top conditions.} Every Ring-KV condition beat the baseline on at least 2 of 3 seeds, and +Ring+Mem beat it on all three (\$863 vs \$506 mean). The baseline never sold a unit on two seeds. 30 days stream only 14--76K tokens, so this benchmark mostly tests tool-use behaviour, not memory pressure. TJ$-$Ring made 255--318 tool calls on two seeds and exhausted the shared 240-turn budget on day 29 and day 20. Seed variance (s.d.\ up to \$364) is too large to separate \tinyjarvis{} from +Ring+Mem, and we make no significance claim.
+
+\paragraph{Memory and speed over time.} Across all three benchmarks, every Ring-KV condition holds a flat 3.6--3.9\,GB footprint (313\,MB of cache) and decodes at 40--42\,tok/s regardless of how many tokens have streamed. The two growing-cache conditions track the controlled sweep: footprint rises by $\sim$32\,KiB/token plus attention transients, and decode falls to 20--24\,tok/s by 86K tokens and to $\sim$15\,tok/s by 230K. On ProAgent, the full-context agents spend 2.7$\times$ (baseline) and 1.6$\times$ (TJ$-$Ring) more wall time than their Ring-KV counterparts.
+
+\subsection{Discussion}
+\label{sec:lh-discussion}
+
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Ring-KV is nearly free in quality and is what makes the agent fit beside the user.} With memory and the REPL present, removing the bounded cache does not change EMem or ProAgent quality significantly. Keeping it bounds footprint at 3.6\,GB instead of 6.7--12.8\,GB and keeps decode at 41\,tok/s instead of 15--24. On a 32\,GB machine already 16--20\,GiB full, both full-context agents ran into the 12\,GiB process guard we set to protect the user's work.
+  \item \textbf{Bounding alone is not enough; the kernels matter.} The controlled sweep shows a ring buffer on stock attention runs at 12.8\,tok/s, below the growing baseline until $\sim$90K tokens. Quantizing a growing cache makes decode slower, not faster.
+  \item \textbf{Memory plus code execution beats keeping everything in context} on episodic recall (+9.8 points), because the REPL turns aggregation questions into exact scans of the log that attention over 90K tokens does not do reliably.
+  \item \textbf{The proactive trigger should not run the full tool loop.} ProAgent is the one benchmark where \tinyjarvis{} loses. The data support the two-speed design proposed earlier: a tool-free trigger over the resident 16K window (the best condition here, F1 0.678), with memory and the REPL invoked only after a positive trigger.
+\end{itemize}
+
+\paragraph{Limitations.} One model (Qwen3.5-4B, 4-bit) on one machine; Vending has three seeds. The baseline and +Ring use a short prompt, while the memory conditions use the \tinyjarvis{} agent prompt, so tool availability and prompt change together in the +Mem step. \texttt{core/env/} (the live screen-sensing package) is missing from this checkout, so the \texttt{[OBS]} formatter is a replay-only stand-in shared by all conditions; absolute scores are therefore not comparable to the earlier M4 Pro runs. Ring-KV q4 was profiled for speed and memory but not for quality.

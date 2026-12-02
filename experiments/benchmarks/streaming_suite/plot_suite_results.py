@@ -26,7 +26,7 @@ LABEL_MAP = {
     "react_unbounded": "Basic ReAct (Unbounded KV)",
     "kv_only": "Ring KV Only (16K)",
     "no_repl": "Ring KV + Memory",
-    "full": "Full MacJarvis (+REPL)",
+    "full": "Full TinyJarvis (+REPL)",
     "heuristic": "Heuristic Oracle",
 }
 COLOR_MAP = {

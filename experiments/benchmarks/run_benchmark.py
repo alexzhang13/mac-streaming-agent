@@ -1,4 +1,4 @@
-"""Autonomous Feature-Value & Simulated-Person Benchmark Suite for MacJarvis.
+"""Autonomous Feature-Value & Simulated-Person Benchmark Suite for TinyJarvis.
 
 Benchmarks and ablates every major component on a real loaded `Qwen3.5-4B-MLX-4bit`
 StreamingLLM + real native `MacObserver` (`core/env/`) + real zero-root `SensorMonitor`:
@@ -6,11 +6,11 @@ StreamingLLM + real native `MacObserver` (`core/env/`) + real zero-root `SensorM
   --bench A   Sensing, 2-Stage Dedup, SQLite FTS5 RAG Recall & Real LLM Summary/Notification
               (Simulated person working in FakeNotion with 5 planted ground-truth facts)
   --bench B   Value of AdaptivePolicy (S0-S4) & Dynamic CaptureBudget
-              (Solo vs Static Agent vs Adaptive MacJarvis during FakeNotion + FG-MemBW + FG-GPU)
+              (Solo vs Static Agent vs Adaptive TinyJarvis during FakeNotion + FG-MemBW + FG-GPU)
   --bench C   Value of StreamingLLM Bounded Window + MLX Cache Cap + True-History RAG
               (Long observation stream ablation: Unbounded vs StreamingLLM vs StreamingLLM+Cap)
   --bench all Run A, B, and C sequentially (safe, strictly guarded by SafetyGuard)
-  --live-hud  Optional: launch MacJarvisHUD (--debug) during Scenario A/B for visual demo
+  --live-hud  Optional: launch TinyJarvisHUD (--debug) during Scenario A/B for visual demo
 
 Zero network access (`HF_HUB_OFFLINE=1`). Never touches user's real windows or files.
 """
@@ -49,7 +49,7 @@ from experiments.benchmarks.scenarios import PLANTED_FACTS, scenario_a_steps, sc
 from experiments.study.agent_engine import BackgroundAgent
 
 FAKE_NOTION_BIN = REPO_ROOT / "experiments" / "benchmarks" / "FakeNotion" / ".build" / "release" / "FakeNotion"
-HUD_BIN = REPO_ROOT / "ui" / "MacJarvisHUD" / ".build" / "release" / "MacJarvisHUD"
+HUD_BIN = REPO_ROOT / "ui" / "TinyJarvisHUD" / ".build" / "release" / "TinyJarvisHUD"
 WORKLOADS_PY = REPO_ROOT / "experiments" / "study" / "workloads.py"
 RESULTS_DIR = REPO_ROOT / "experiments" / "benchmarks" / "results"
 MODEL_REPO = "mlx-community/Qwen3.5-4B-MLX-4bit"
@@ -391,7 +391,7 @@ def run_bench_a(*, with_hud: bool = False) -> dict[str, Any]:
     load_s = time.perf_counter() - t_load
 
     system_prompt = (
-        "You are MacJarvis, a local macOS background assistant. "
+        "You are TinyJarvis, a local macOS background assistant. "
         "Read the user's recent screen observations and output concise JSON with keys: "
         "'summary' (2 sentences summarizing what the user worked on), "
         "'stuck_issue' (the error the user returned to, or null), "
@@ -630,7 +630,7 @@ def _run_b_arm(arm: str, *, with_hud: bool = False) -> dict[str, Any]:
                 if el >= 31.0:
                     note = {
                         "id": "bench_b_done",
-                        "title": "MacJarvis Yielded & Recovered",
+                        "title": "TinyJarvis Yielded & Recovered",
                         "body": "Paused automatically during your build & GPU render; now summarizing notes.",
                         "ts": time.time(),
                         "search_hint": "StreamingLLM bounded KV cache",
@@ -871,7 +871,7 @@ def run_bench_c() -> dict[str, Any]:
     mx.clear_cache()
     guard.trip = None
 
-    # Config 3: Full MacJarvis — StreamingLLM (4K bounded) + 256 MB MLX Cache Cap (16K tokens) + RAG check
+    # Config 3: Full TinyJarvis — StreamingLLM (4K bounded) + 256 MB MLX Cache Cap (16K tokens) + RAG check
     print("  [C3] StreamingLLM (4K bounded) + 256 MB MLX Cache Cap + True-History RAG (16K tokens)...")
     mx.set_cache_limit(256 * 1024 * 1024)
     mx.clear_cache()
@@ -885,7 +885,7 @@ def run_bench_c() -> dict[str, Any]:
     store.record(Observation(
         ts=time.time() - 600,
         app_name="FakeNotion",
-        bundle_id="com.macjarvis.FakeNotion",
+        bundle_id="com.tinyjarvis.FakeNotion",
         window_id=1,
         window_title="Secret Codename Note",
         scraper="notes_knowledge",
@@ -970,10 +970,10 @@ def run_bench_c() -> dict[str, Any]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="MacJarvis Autonomous Feature-Value Benchmarks")
+    parser = argparse.ArgumentParser(description="TinyJarvis Autonomous Feature-Value Benchmarks")
     parser.add_argument("--bench", choices=("A", "B", "C", "all"), default="all")
     parser.add_argument("--arm", choices=("solo", "static", "adaptive"), default=None)
-    parser.add_argument("--live-hud", action="store_true", help="Launch MacJarvisHUD (--debug) during A/B")
+    parser.add_argument("--live-hud", action="store_true", help="Launch TinyJarvisHUD (--debug) during A/B")
     args = parser.parse_args()
 
     if not FAKE_NOTION_BIN.exists():

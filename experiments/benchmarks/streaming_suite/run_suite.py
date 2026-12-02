@@ -95,9 +95,9 @@ def cmd_eval(args: argparse.Namespace) -> None:
     import os
 
     shared_llm: tuple[Any, Any] | None = None
-    unbounded_kv = args.ablation == "react_unbounded"
-    with_memory_tools = args.ablation in ("full", "no_repl")
-    with_repl = (args.ablation == "full") and (not args.no_repl)
+    unbounded_kv = args.ablation in ("react_unbounded", "full_unbounded")
+    with_memory_tools = args.ablation in ("full", "no_repl", "full_unbounded")
+    with_repl = (args.ablation in ("full", "full_unbounded")) and (not args.no_repl)
 
     if args.mode == "llm":
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -136,7 +136,7 @@ def cmd_eval(args: argparse.Namespace) -> None:
     }
 
     try:
-        with tempfile.TemporaryDirectory(prefix="macjarvis_stream_bench_") as tmp_s:
+        with tempfile.TemporaryDirectory(prefix="tinyjarvis_stream_bench_") as tmp_s:
             tmp = Path(tmp_s)
             for name in _selected(args.bench):
                 t0 = time.perf_counter()
@@ -210,8 +210,31 @@ def cmd_eval(args: argparse.Namespace) -> None:
                         flush=True,
                     )
 
+                elif name in ("oolong", "mteval", "mab"):
+                    from experiments.benchmarks.streaming_suite import multiturn_bench as mt
+
+                    common = dict(work_dir=tmp / name, mode=args.mode, with_repl=with_repl, with_memory_tools=with_memory_tools,
+                                  unbounded_kv=unbounded_kv, budget=args.budget, kv_mode=args.kv_mode,
+                                  memory_cap_mb=args.memory_cap_mb, llm=shared_llm)
+                    if name == "oolong":
+                        res = mt.evaluate_oolong(lengths=[int(x) for x in args.oolong_lengths.split(",")],
+                                                 datasets=[x for x in args.oolong_datasets.split(",") if x] or None,
+                                                 q_per_window=args.q_per_unit, **common)
+                    elif name == "mteval":
+                        res = mt.evaluate_mteval(tasks=tuple(x for x in args.mteval_tasks.split(",") if x),
+                                                 gap_tokens=args.mteval_gap, max_dialogues=args.max_dialogues, **common)
+                    else:
+                        kw = {"sources": tuple(x for x in args.mab_sources.split(",") if x)} if args.mab_sources else {}
+                        res = mt.evaluate_mab(q_per_context=args.q_per_unit or 20, **kw, **common)
+                    (out_dir / f"{name}.json").write_text(json.dumps(res, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+                    summary["results"][name] = {k: v for k, v in res.items() if k not in ("samples", "unit_stats")}
+                    summary["results"][name]["elapsed_s"] = round(time.perf_counter() - t0, 2)
+                    peak_gib = round(res.get("memory_summary", {}).get("peak_active_unified_mb", 0.0) / 1024.0, 2)
+                    print(f"[{name}] ({args.ablation}) score={res['score']} groups="
+                          f"{ {k: v.get('acc', v.get('score')) for k, v in (res.get('by_group') or res.get('by_task') or {}).items()} } "
+                          f"PeakRAM={peak_gib}GiB ({time.perf_counter() - t0:.2f}s)", flush=True)
                 elif name == "vending":
-                    seeds = [42, 43, 44] if args.mode == "mock" else [42]
+                    seeds = [int(x) for x in args.vending_seeds.split(",")] if args.vending_seeds else ([42, 43, 44] if args.mode == "mock" else [42])
                     ep_results = [
                         run_vending_with_agent(
                             tmp / f"vending_s{s}",
@@ -275,15 +298,23 @@ def main() -> None:
     p_fetch.add_argument("--no-frames", action="store_true")
     p_fetch.set_defaults(func=cmd_fetch)
 
-    p_eval = sub.add_parser("eval", help="Evaluate mock/heuristic or real MacJarvisAgent on the suite.")
-    p_eval.add_argument("--bench", choices=("proagent", "emem", "vending", "all"), default="all")
+    p_eval = sub.add_parser("eval", help="Evaluate mock/heuristic or real TinyJarvisAgent on the suite.")
+    p_eval.add_argument("--bench", choices=("proagent", "emem", "vending", "oolong", "mteval", "mab", "all"), default="all")
+    p_eval.add_argument("--oolong-lengths", type=str, default="32768,65536")
+    p_eval.add_argument("--oolong-datasets", type=str, default="", help="comma-separated OOLONG-synth source datasets (default all 7)")
+    p_eval.add_argument("--q-per-unit", type=int, default=None, help="cap questions per OOLONG window / MAB context")
+    p_eval.add_argument("--mteval-gap", type=int, default=0, help="tokens of desktop activity streamed between MT-Eval turns")
+    p_eval.add_argument("--mteval-tasks", type=str, default="cls,global-inst")
+    p_eval.add_argument("--max-dialogues", type=int, default=None)
+    p_eval.add_argument("--mab-sources", type=str, default="")
     p_eval.add_argument("--mode", choices=("mock", "llm"), default="mock")
-    p_eval.add_argument("--ablation", choices=("react_unbounded", "kv_only", "no_repl", "full"), default="full")
+    p_eval.add_argument("--ablation", choices=("react_unbounded", "kv_only", "no_repl", "full", "full_unbounded"), default="full")
     p_eval.add_argument("--model", type=str, default="mlx-community/Qwen3.5-4B-MLX-4bit")
     p_eval.add_argument("--n-tasks", type=int, default=200)
     p_eval.add_argument("--max-tasks", type=int, default=None)
     p_eval.add_argument("--crafter-steps", type=int, default=500)
     p_eval.add_argument("--vending-days", type=int, default=50)
+    p_eval.add_argument("--vending-seeds", type=str, default="", help="comma-separated, e.g. 42,43,44")
     p_eval.add_argument("--budget", type=int, default=16384)
     p_eval.add_argument("--kv-mode", choices=("bf16", "q8", "q4"), default="q8")
     p_eval.add_argument("--memory-cap-mb", type=float, default=16.0)

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from core.prompts import load_prompt
 
-DEFAULT_ROOT = Path.home() / ".macjarvis" / "memory"
+DEFAULT_ROOT = Path.home() / ".tinyjarvis" / "memory"
 DEFAULT_CAP_BYTES = 512 << 20
 ENVIRONMENT_ONLY = ("log", "sent", "screenshots")  # the agent reads these and cannot write them
 EXPENDABLE = ("screenshots", "log", "scratch")  # deleted oldest first, in this order, when the folder is over its cap

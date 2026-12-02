@@ -1,4 +1,4 @@
-"""Discrete operating strategies for the adaptive MacJarvis runtime.
+"""Discrete operating strategies for the adaptive TinyJarvis runtime.
 
 Each strategy bundles a coherent set of LLM, memory, and screen-sensing knobs so the
 policy router only switches among five well-characterized operating points instead of

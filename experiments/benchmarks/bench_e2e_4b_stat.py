@@ -1,6 +1,6 @@
 """Statistically rigorous R=5 randomized interleaved end-to-end Qwen3.5-4B + Vision (16K) benchmark.
 
-Evaluates the 4 canonical MacJarvis KV methods in randomized round-robin order across R independent
+Evaluates the 4 canonical TinyJarvis KV methods in randomized round-robin order across R independent
 rounds (each method runs in a fresh isolated subprocess per round, never >1 model in RAM):
   1. dynamic_bf16 : Dynamic Sink (BF16)
   2. ring_bf16    : Ring KV (BF16)
@@ -163,7 +163,7 @@ def _run_worker(mode: str, round_idx: int, budget: int, decode_steps: int, pre_w
     mx.reset_peak_memory()
     if SAMPLE_IMAGE.exists():
         stream.feed(
-            "Initial desktop capture: reviewing MacJarvis benchmark figure and kernel latency.",
+            "Initial desktop capture: reviewing TinyJarvis benchmark figure and kernel latency.",
             images=[str(SAMPLE_IMAGE)],
         )
     else:

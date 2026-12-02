@@ -578,7 +578,7 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
     private static func parseArgs() -> (URL, Bool, URL?) {
         let args = CommandLine.arguments
         var path = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".macjarvis/hud_state.json")
+            .appendingPathComponent(".tinyjarvis/hud_state.json")
         var memory: URL? = nil
         var debug = false
         var i = 1
@@ -629,7 +629,7 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
     private func setupMenuBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = statusItem.button {
-            btn.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "MacJarvis")
+            btn.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "TinyJarvis")
         }
         let menu = NSMenu()
         let toggleDebug = NSMenuItem(title: "Toggle Debug Mode (Top-Left)", action: #selector(toggleDebugMode), keyEquivalent: "d")
@@ -645,7 +645,7 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(clearNote)
 
         menu.addItem(.separator())
-        let quitItem = NSMenuItem(title: "Quit MacJarvis HUD", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit TinyJarvis HUD", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
         statusItem.menu = menu
@@ -731,7 +731,7 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
-struct MacJarvisHUDMain {
+struct TinyJarvisHUDMain {
     static func main() {
         let app = NSApplication.shared
         let delegate = HudAppDelegate()

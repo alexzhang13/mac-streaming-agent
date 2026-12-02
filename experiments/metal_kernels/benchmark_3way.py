@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 MODEL_DIR = "/Users/alzhang/.cache/huggingface/hub/models--mlx-community--Qwen3.5-4B-MLX-4bit/snapshots/32f3e8ecf65426fc3306969496342d504bfa13f3"
-MMETAL_PATH = os.path.expanduser("~/.cache/macjarvis/qwen35_4b_q4.mmetal")
+MMETAL_PATH = os.path.expanduser("~/.cache/tinyjarvis/qwen35_4b_q4.mmetal")
 NATIVE_BIN = Path("core/runtime/native_metal/.build/release/MacMetalLLM")
 RESULTS_DIR = Path("experiments/metal_kernels/results")
 

@@ -1,4 +1,4 @@
-"""The always-on MacJarvis agent loop.
+"""The always-on TinyJarvis agent loop.
 
 One thread does everything, in this order, every `sensor_interval_s`:
 
@@ -41,7 +41,7 @@ from typing import Any, Callable
 from core.agent.environment import AgentEnvironment, EnvSnapshot
 from core.control import Strategy, get_spec
 
-DEFAULT_HUD_STATE_PATH = Path.home() / ".macjarvis" / "hud_state.json"
+DEFAULT_HUD_STATE_PATH = Path.home() / ".tinyjarvis" / "hud_state.json"
 DEFAULT_BUDGET = 16384  # tokens in the sliding window (user, 2026-11-29)
 MAX_INBOX = 40  # observations held for the model while it cannot run; older ones stay in the log
 ON_SCREEN_S = 600.0  # what was on the screen this recently is something the user can see, not something remembered
@@ -86,7 +86,7 @@ def write_hud_state_atomic(path: Path, payload: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-class MacJarvisAgent:
+class TinyJarvisAgent:
     """Bridges AgentEnvironment, AdaptivePolicy, the StreamingLLM with its tools, and the HUD."""
 
     def __init__(
@@ -223,7 +223,7 @@ class MacJarvisAgent:
     # ---- what the user sees and asks ----
 
     def notify(self, title: str, body: str, *, search_hint: str | None = None) -> Notification:
-        """Emit a compact notification shown in the top-right MacJarvis HUD pill."""
+        """Emit a compact notification shown in the top-right TinyJarvis HUD pill."""
         self._notification = Notification(
             id=uuid.uuid4().hex[:8],
             title=title,
@@ -775,7 +775,7 @@ class MacJarvisAgent:
             print(f"[{time.strftime('%H:%M:%S')}] {kind:9s} {shown}"[:400], file=sys.stderr, flush=True)
 
     def build_hud_payload(self, snap: EnvSnapshot) -> dict[str, Any]:
-        """Minimal, fixed schema consumed by `ui/MacJarvisHUD` (5 key metrics + notification)."""
+        """Minimal, fixed schema consumed by `ui/TinyJarvisHUD` (5 key metrics + notification)."""
         m = snap.metrics
         spec = get_spec(snap.decision.strategy)
         return {

@@ -11,14 +11,14 @@ This area is responsible for everything the agent knows outside its fixed Stream
 
 ## What we know
 
-- MacJarvis retrieves observations in the background via **RLM** (a sandboxed Python REPL with access to a sub-agent tool as a function) plus a **RAG index** over its true history \(\mathcal{H}\). (user, 2026-11-29)
+- TinyJarvis retrieves observations in the background via **RLM** (a sandboxed Python REPL with access to a sub-agent tool as a function) plus a **RAG index** over its true history \(\mathcal{H}\). (user, 2026-11-29)
 - The environment saves all captured observations (images via local OCR + app-specific text scrapers) into a formatted text database that RAG/retrievers index over. (user, 2026-11-29)
 - In its basic form, the agent collects a RAG-indexed chronological summary of the user's work and history. (user, 2026-11-29; [proposal](../sources/tinyml-project-proposal.md))
 - MemGPT and Recursive Language Models are the cited mechanisms in the [proposal](../sources/tinyml-project-proposal.md); both are on the [reading list](../sources/reading-list.md).
 
 ### What is built
 
-`core/env/store.py` implements the local true-history database (`ObservationStore`, default `~/.macjarvis/history.db`, SQLite WAL mode):
+`core/env/store.py` implements the local true-history database (`ObservationStore`, default `~/.tinyjarvis/history.db`, SQLite WAL mode):
 
 - **`observations` + `observations_fts`:** Stores structured metadata, full text, delta text, dHash, timings, and estimated tokens, kept in sync with an `FTS5` (`porter unicode61`) BM25 index via SQLite triggers. Measured BM25 query latency is **0.07–0.55 ms**. ([Environment sensing benchmarks](../experiments/env-sensing-benchmarks.md))
 - **`sessions`:** Coalesces contiguous ticks on the same `context_key` (gaps \(\le 45\text{ s}\)) into work intervals with dwell duration, so deduplicated ticks still produce accurate chronological timelines without bloating the observations table.
@@ -29,7 +29,7 @@ This area is responsible for everything the agent knows outside its fixed Stream
 
 Specified by the user on 2026-11-29: one folder, always the same, holds everything persisted over time. It has a size cap. The environment updates it, the agent can modify it, the agent's code and sub-agents work over it, and RAG and BM25 are indexed over it. The user asked the agent to propose how it is organised. Built in `core/memory/` and `core/sandbox/` the same day and checked with unit tests; not yet used by the 4B.
 
-**Layout** (the agent's proposal, to be confirmed by the user). The text is `core/prompts/memory_layout.md`, which is the folder's README and part of the system prompt. Default location `~/.macjarvis/memory`.
+**Layout** (the agent's proposal, to be confirmed by the user). The text is `core/prompts/memory_layout.md`, which is the folder's README and part of the system prompt. Default location `~/.tinyjarvis/memory`.
 
 | Path | Written by | Holds |
 | --- | --- | --- |
@@ -72,7 +72,7 @@ Specified by the user on 2026-11-29: one folder, always the same, holds everythi
 - Is the folder layout right? It is the agent's proposal.
 - When does the agent write consolidated summaries (on session boundary, before KV eviction, or on an idle timer)?
 - How does memory stay useful over weeks (hierarchical daily/weekly summaries and forgetting)?
-- Should `~/.macjarvis/history.db` be encrypted at rest (beyond FileVault), and how does the user inspect and delete records from the menu bar UI?
+- Should `~/.tinyjarvis/history.db` be encrypted at rest (beyond FileVault), and how does the user inspect and delete records from the menu bar UI?
 
 ## Related
 

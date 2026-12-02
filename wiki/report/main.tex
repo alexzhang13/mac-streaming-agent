@@ -31,10 +31,10 @@
   xrightmargin=0.5em,
 }
 
-\newcommand{\macjarvis}{\textsc{MacJarvis}}
+\newcommand{\tinyjarvis}{\textsc{TinyJarvis}}
 \newcommand{\hist}{\mathcal{H}}
 
-\title{\textbf{\macjarvis: Designing Long-Running, Private, Adaptive Background Agents on Consumer Apple Silicon}}
+\title{\textbf{\tinyjarvis: Designing Long-Running, Private, Adaptive Background Agents on Consumer Apple Silicon}}
 
 \author{
   Alex Zhang \quad Nuri Hong \quad Kendall Nakai \quad Zhening Li \quad Kevin Zhang \\
@@ -48,13 +48,14 @@
 \maketitle
 
 \begin{abstract}
-We present the system design and empirical foundations of \macjarvis{}, an always-on, fully local background assistant for consumer Apple Silicon MacBooks. \macjarvis{} combines bounded-memory infinite-context inference via StreamingLLM with Recursive Language Model (RLM) retrieval over a locally indexed true history $\hist$, running continuously from the macOS menu bar with zero cloud APIs and no outbound web search. Unlike server-grade deployments that treat the accelerator as dedicated hardware, a consumer MacBook shares unified memory, DRAM bandwidth, GPU execution, and a tight thermal envelope with the user's foreground applications. Through zero-root hardware telemetry (\texttt{IOHID}, \texttt{AppleSMC}, \texttt{IOReport}) and controlled multi-axis contention experiments using a real 4-bit quantized StreamingLLM (\texttt{Qwen3.5-4B-MLX-4bit}) on an Apple M4 Pro (24\,GB), we identify the core systems constraints governing adaptive background agents: unified memory bandwidth contention is the dominant foreground slowdown ($+26.8\%$ mean, $+43.6\%$ p99); macOS thread QoS (\texttt{QOS\_CLASS\_BACKGROUND}) fails to throttle MLX Metal GPU decode; GPU DVFS induces a non-monotonic energy frontier where $10\%$ duty pacing cuts GPU power by $97\%$ and requires DVFS-aware contention detection; \texttt{mx.clear\_cache()} reclaims $1.61$\,GB in $28.9$\,ms without context loss while larger 9B--14B models necessitate fast unload; and standard OS thermal/pressure indicators remain silent even at $80.7^\circ\text{C}$ and $3{,}554$\,RPM. Guided by these findings, our DVFS-aware closed-loop adaptive controller restores foreground GPU latency to solo speed, cuts UI p99 tail latency by $17.3\%$, lowers peak die temperature by $6.63^\circ\text{C}$, and reduces total system energy by $34.4\%$ relative to an unthrottled baseline, while reacting in $8.6$--$29.5$\,ms. Finally, we detail and benchmark a lightweight, privacy-gated local screen observation environment (Swift \texttt{MacObserver} + Python \texttt{core/env/}) using perceptual dHash gating, calibrated native-Retina Apple Vision OCR, extensible app scrapers, and SQLite FTS5 indexing that reduces OCR invocations by $89.3\%$ and StreamingLLM observation tokens by $90.3\%$.
+We present the system design and empirical foundations of \tinyjarvis{}, an always-on, fully local background assistant for consumer Apple Silicon MacBooks. \tinyjarvis{} combines bounded-memory infinite-context inference via StreamingLLM with Recursive Language Model (RLM) retrieval over a locally indexed true history $\hist$, running continuously from the macOS menu bar with zero cloud APIs and no outbound web search. Unlike server-grade deployments that treat the accelerator as dedicated hardware, a consumer MacBook shares unified memory, DRAM bandwidth, GPU execution, and a tight thermal envelope with the user's foreground applications. Through zero-root hardware telemetry (\texttt{IOHID}, \texttt{AppleSMC}, \texttt{IOReport}) and controlled multi-axis contention experiments using a real 4-bit quantized StreamingLLM (\texttt{Qwen3.5-4B-MLX-4bit}) on an Apple M4 Pro (24\,GB), we identify the core systems constraints governing adaptive background agents: unified memory bandwidth contention is the dominant foreground slowdown ($+26.8\%$ mean, $+43.6\%$ p99); macOS thread QoS (\texttt{QOS\_CLASS\_BACKGROUND}) fails to throttle MLX Metal GPU decode; GPU DVFS induces a non-monotonic energy frontier where $10\%$ duty pacing cuts GPU power by $97\%$ and requires DVFS-aware contention detection; \texttt{mx.clear\_cache()} reclaims $1.61$\,GB in $28.9$\,ms without context loss while larger 9B--14B models necessitate fast unload; and standard OS thermal/pressure indicators remain silent even at $80.7^\circ\text{C}$ and $3{,}554$\,RPM. Guided by these findings, our DVFS-aware closed-loop adaptive controller restores foreground GPU latency to solo speed, cuts UI p99 tail latency by $17.3\%$, lowers peak die temperature by $6.63^\circ\text{C}$, and reduces total system energy by $34.4\%$ relative to an unthrottled baseline, while reacting in $8.6$--$29.5$\,ms. Finally, we detail and benchmark a lightweight, privacy-gated local screen observation environment (Swift \texttt{MacObserver} + Python \texttt{core/env/}) using perceptual dHash gating, calibrated native-Retina Apple Vision OCR, extensible app scrapers, and SQLite FTS5 indexing that reduces OCR invocations by $89.3\%$ and StreamingLLM observation tokens by $90.3\%$.
 \end{abstract}
 
 \input{sections/01_intro}
 \input{sections/02_related_work}
 \input{sections/03_design}
 \input{sections/04_experiments}
+\input{sections/04b_longhorizon_ablation}
 \input{sections/05_discussion}
 \input{sections/06_conclusion}
 

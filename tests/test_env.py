@@ -1,4 +1,4 @@
-"""Tests for the MacJarvis environment sensing layer, scrapers, privacy, dedup, and SQLite FTS5 store."""
+"""Tests for the TinyJarvis environment sensing layer, scrapers, privacy, dedup, and SQLite FTS5 store."""
 
 from __future__ import annotations
 
@@ -175,7 +175,7 @@ def test_builtin_scrapers_and_custom_registration():
     assert res_prev.structured["page_num"] == 2 and res_prev.structured["page_total"] == 6
 
     # Generic fallback for unknown app
-    w_other = _win(app="Figma", bundle="com.figma.Desktop", title="MacJarvis Wireframe")
+    w_other = _win(app="Figma", bundle="com.figma.Desktop", title="TinyJarvis Wireframe")
     res_other = DEFAULT_REGISTRY.resolve(w_other).scrape(
         ScrapeContext(window=w_other, budget=budget, ocr_data={"text": "Menu Bar Icon Concept", "recognition_level": "fast"})
     )

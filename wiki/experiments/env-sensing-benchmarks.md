@@ -7,7 +7,7 @@ updated: 2026-11-29
 
 # Environment sensing benchmarks
 
-First measurements of the MacJarvis screen sensing environment (`core/env/` + compiled Swift `MacObserver` release binary), covering per-tier latency, Apple Vision OCR speed-vs-recall Pareto frontier, live 28-tick deduplication efficiency, memory reclaim, and SQLite FTS5 RAG query speed.
+First measurements of the TinyJarvis screen sensing environment (`core/env/` + compiled Swift `MacObserver` release binary), covering per-tier latency, Apple Vision OCR speed-vs-recall Pareto frontier, live 28-tick deduplication efficiency, memory reclaim, and SQLite FTS5 RAG query speed.
 
 ## Machine and setup
 
@@ -64,7 +64,7 @@ Over a 28-tick multi-app session (`Notion` → `Cursor` → `Safari` → unchang
 - **OCR invocations:** 3 of 28 ticks (**89.3% reduction**; 21 ticks skipped via dHash).
 - **StreamingLLM tokens:** **14,156** naive tokens → **1,367** emitted tokens (**90.3% reduction**).
 - **Observer RSS:** Peaked at **141.92 MB** in `balanced`, dropped to **4.11 MB** in `minimal`.
-- **SQLite FTS5 BM25 queries (`rlm_tools()["search_history"]`):** All 6 test queries (`MacJarvis`, `StreamingLLM`, `Safari`, `sandboxing`, `inference`, `Cursor`) returned relevant hits in **0.074–0.551 ms**.
+- **SQLite FTS5 BM25 queries (`rlm_tools()["search_history"]`):** All 6 test queries (`TinyJarvis`, `StreamingLLM`, `Safari`, `sandboxing`, `inference`, `Cursor`) returned relevant hits in **0.074–0.551 ms**.
 
 ## Related
 

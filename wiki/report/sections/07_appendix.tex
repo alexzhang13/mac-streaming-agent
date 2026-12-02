@@ -56,12 +56,12 @@ First runs of \texttt{core/harness/streaming.py} and \texttt{core/runtime/loadin
 \section{Environment Layer and Screen Observation Architecture}
 \label{app:env}
 
-\macjarvis{} models the user's macOS desktop as an RL-style environment (\texttt{core/env/}) that continuously transforms heterogeneous GUI activity into compact, privacy-filtered text observations for StreamingLLM and a locally indexed true-history database $\hist$ for RLM and RAG. The complete pipeline is shown in Figure~\ref{fig:env-flowchart} and documented in \texttt{DESIGN\_LOG.md}.
+\tinyjarvis{} models the user's macOS desktop as an RL-style environment (\texttt{core/env/}) that continuously transforms heterogeneous GUI activity into compact, privacy-filtered text observations for StreamingLLM and a locally indexed true-history database $\hist$ for RLM and RAG. The complete pipeline is shown in Figure~\ref{fig:env-flowchart} and documented in \texttt{DESIGN\_LOG.md}.
 
 \begin{figure}[H]
   \centering
   \includegraphics[width=\textwidth]{figures/env_pipeline_flowchart.png}
-  \caption{End-to-end architecture of the \macjarvis{} environment layer: native Swift \texttt{MacObserver} sensing daemon (Stage~1), Python scraping/redaction/compression pipeline (Stage~2), and downstream SQLite+FTS5 history DB $\hist$, StreamingLLM harness, and adaptive compute feedback loop (Stage~3).}
+  \caption{End-to-end architecture of the \tinyjarvis{} environment layer: native Swift \texttt{MacObserver} sensing daemon (Stage~1), Python scraping/redaction/compression pipeline (Stage~2), and downstream SQLite+FTS5 history DB $\hist$, StreamingLLM harness, and adaptive compute feedback loop (Stage~3).}
   \label{fig:env-flowchart}
 \end{figure}
 
@@ -89,7 +89,7 @@ Windows are dispatched through \texttt{ScraperRegistry} (\texttt{core/env/scrape
 
 To prevent repetitive screen polling from saturating StreamingLLM's 8K KV window, \texttt{core/env/dedup.py} applies two-stage compression: (1) per-window 64-bit dHash comparison inside Swift (skipping OCR whenever Hamming distance $\le \theta$, default 4 bits), followed by (2) normalized line-set Jaccard similarity ($\ge 0.90$) and newly-added-line delta extraction (\texttt{extract\_delta\_lines}) in Python.
 
-All observations are stored locally in \texttt{\textasciitilde/.macjarvis/history.db} (\texttt{core/env/store.py}, SQLite WAL mode) across four tables: \texttt{observations}, an automatically synchronized \texttt{FTS5} (\texttt{porter unicode61}) virtual table (\texttt{observations\_fts}) supporting BM25-ranked search, a \texttt{sessions} table that coalesces contiguous dwell time per \texttt{context\_key} even across deduplicated ticks, and a pre-provisioned \texttt{observation\_embeddings} table ready for local dense MLX embeddings. \texttt{MacEnvironment.rlm\_tools()} exposes read-only Python functions (\texttt{search\_history}, \texttt{get\_recent}, \texttt{get\_timeline}, \texttt{get\_observation}, \texttt{get\_app\_summary}, \texttt{db\_stats}) directly for an RLM sandboxed Python REPL.
+All observations are stored locally in \texttt{\textasciitilde/.tinyjarvis/history.db} (\texttt{core/env/store.py}, SQLite WAL mode) across four tables: \texttt{observations}, an automatically synchronized \texttt{FTS5} (\texttt{porter unicode61}) virtual table (\texttt{observations\_fts}) supporting BM25-ranked search, a \texttt{sessions} table that coalesces contiguous dwell time per \texttt{context\_key} even across deduplicated ticks, and a pre-provisioned \texttt{observation\_embeddings} table ready for local dense MLX embeddings. \texttt{MacEnvironment.rlm\_tools()} exposes read-only Python functions (\texttt{search\_history}, \texttt{get\_recent}, \texttt{get\_timeline}, \texttt{get\_observation}, \texttt{get\_app\_summary}, \texttt{db\_stats}) directly for an RLM sandboxed Python REPL.
 
 \section{Local Apple Vision OCR and Environment Sensing Benchmarks}
 \label{app:env-bench}
@@ -162,7 +162,7 @@ Evaluating a $2 \times 4$ grid (\texttt{.fast}/\texttt{.accurate} $\times$ 720\,
 
 \subsection{Live 28-Tick Trace, Multi-App Scrape, and FTS5 Retrieval}
 
-Over a 28-tick live trace across Notion, Cursor, Safari, an unchanged focus return, and a transition to \texttt{minimal} budget at tick~25 (Figure~\ref{fig:env-trace}): OCR ran on only 3 of 28 ticks (\textbf{$-89.3\%$ OCR runs}, 21 dHash skips); emitted tokens dropped from $14{,}156$ (naive polling) to $1{,}367$ (\textbf{$-90.3\%$ tokens}); and daemon RSS peaked at $141.9$\,MB before dropping immediately to $4.1$\,MB in \texttt{minimal} mode. Simultaneously, \texttt{TerminalScraper} extracted iTerm's exact \texttt{cwd} and \texttt{ssh}/\texttt{cloudflared} command with zero Automation prompts, \texttt{PrivacyPolicy} blocked Slack before pixel capture ($0.0$\,ms capture/OCR), and all 6 live SQLite FTS5 BM25 queries (\texttt{MacJarvis}, \texttt{StreamingLLM}, \texttt{Safari}, \texttt{sandboxing}, \texttt{inference}, \texttt{Cursor}) returned relevant hits in \textbf{$0.074$--$0.551$\,ms}.
+Over a 28-tick live trace across Notion, Cursor, Safari, an unchanged focus return, and a transition to \texttt{minimal} budget at tick~25 (Figure~\ref{fig:env-trace}): OCR ran on only 3 of 28 ticks (\textbf{$-89.3\%$ OCR runs}, 21 dHash skips); emitted tokens dropped from $14{,}156$ (naive polling) to $1{,}367$ (\textbf{$-90.3\%$ tokens}); and daemon RSS peaked at $141.9$\,MB before dropping immediately to $4.1$\,MB in \texttt{minimal} mode. Simultaneously, \texttt{TerminalScraper} extracted iTerm's exact \texttt{cwd} and \texttt{ssh}/\texttt{cloudflared} command with zero Automation prompts, \texttt{PrivacyPolicy} blocked Slack before pixel capture ($0.0$\,ms capture/OCR), and all 6 live SQLite FTS5 BM25 queries (\texttt{TinyJarvis}, \texttt{StreamingLLM}, \texttt{Safari}, \texttt{sandboxing}, \texttt{inference}, \texttt{Cursor}) returned relevant hits in \textbf{$0.074$--$0.551$\,ms}.
 
 \begin{figure}[H]
   \centering

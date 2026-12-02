@@ -1,13 +1,13 @@
-"""Condensed Fake-Mac Crafter Visualizer + Pixel-Faithful MacJarvisHUD Pilot Runner.
+"""Condensed Fake-Mac Crafter Visualizer + Pixel-Faithful TinyJarvisHUD Pilot Runner.
 
 Renders a self-contained, condensed fake macOS desktop (`1280×680`, captured at 2× Retina
 `2560×1360` completely off-screen via headless Chrome — zero intrusion on the user's real
 screen) showing ONLY:
   - Center: macOS Crafter window with the **7×7 live pixel-art viewport** and **full 64×64
     world map** (with live trail + 7×7 viewport box) + compact vitals/inventory strip.
-  - Left: pixel-faithful `MacJarvisHUD` **Debug Mode** frosted-glass panel (`Metrics` tab
+  - Left: pixel-faithful `TinyJarvisHUD` **Debug Mode** frosted-glass panel (`Metrics` tab
     and `Context` tab backed by the agent's real `hud_state.json` and `MemoryFolder`).
-  - Right: pixel-faithful `MacJarvisHUD` **Notification Pill** stack (live proactive alerts
+  - Right: pixel-faithful `TinyJarvisHUD` **Notification Pill** stack (live proactive alerts
     and 7-axis `EMemBench` episodic Q&A verification cards).
 
 Usage:
@@ -79,7 +79,7 @@ FAKE_MAC_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>MacJarvis × Crafter — Overlay View</title>
+<title>TinyJarvis × Crafter — Overlay View</title>
 <style>
   :root {
     --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", sans-serif;
@@ -312,7 +312,7 @@ FAKE_MAC_HTML = r"""<!DOCTYPE html>
       <span class="mb-item" id="mbStep">Step 0 / 308</span>
     </div>
     <div class="mb-right">
-      <span class="mb-sparkle">✦ MacJarvis</span>
+      <span class="mb-sparkle">✦ TinyJarvis</span>
       <span class="mb-item" id="mbModel">Qwen3.5-4B · Ring KV</span>
     </div>
   </div>
@@ -1023,7 +1023,7 @@ def run_live_crafter_pilot(
                     else:
                         ans_text = str(gt)
                     active_notif = {
-                        "title": f"MacJarvis · {cat_label}",
+                        "title": f"TinyJarvis · {cat_label}",
                         "question": q_text,
                         "answer": f"Answer: {ans_text}",
                         "search_hint": f"Step {step} · verified from memory",
@@ -1095,7 +1095,7 @@ def run_live_crafter_pilot(
         # Final overlay capture answering the last evaluated question
         last_q = qa_results[-1]
         final_notif = {
-            "title": f"MacJarvis · {last_q['category']}",
+            "title": f"TinyJarvis · {last_q['category']}",
             "question": last_q["question"],
             "answer": f"Answer: {last_q['prediction']}",
             "search_hint": f"EMemBench {overall_acc*100:.0f}% Acc ({len(qa_results)} Qs)",

@@ -383,14 +383,14 @@ def get_ring_flash_kernels(kv_mode: KVMode, budget: int):
 """
 
     k_p1 = mx.fast.metal_kernel(
-        name=f"macjarvis_ring_fa_{kv_mode}_b{budget}_s{n_splits}_p1",
+        name=f"tinyjarvis_ring_fa_{kv_mode}_b{budget}_s{n_splits}_p1",
         input_names=inputs,
         output_names=["partial_o", "partial_m", "partial_l"],
         header=header,
         source=p1_src,
     )
     k_p2 = mx.fast.metal_kernel(
-        name=f"macjarvis_ring_fa_s{n_splits}_p2",
+        name=f"tinyjarvis_ring_fa_s{n_splits}_p2",
         input_names=["partial_o", "partial_m", "partial_l"],
         output_names=["out"],
         source=p2_src,
@@ -444,7 +444,7 @@ def get_ring_write_kernel(kv_mode: KVMode):
     if (lane == 0 && tok == 0 && h == 0) done[0] = phys;
 """
         return mx.fast.metal_kernel(
-            name="macjarvis_ring_write_bf16",
+            name="tinyjarvis_ring_write_bf16",
             input_names=["K_ring", "V_ring", "k_new", "v_new", "wparams"],
             output_names=["done"],
             source=src,
@@ -499,7 +499,7 @@ def get_ring_write_kernel(kv_mode: KVMode):
     if (lane == 0 && tok == 0 && h == 0) done[0] = phys;
 """
         return mx.fast.metal_kernel(
-            name="macjarvis_ring_write_q8",
+            name="tinyjarvis_ring_write_q8",
             input_names=["K_q", "K_s", "V_q", "V_s", "k_new", "v_new", "wparams"],
             output_names=["done"],
             source=src,
@@ -556,7 +556,7 @@ def get_ring_write_kernel(kv_mode: KVMode):
     if (lane == 0 && tok == 0 && h == 0) done[0] = phys;
 """
     return mx.fast.metal_kernel(
-        name="macjarvis_ring_write_q4",
+        name="tinyjarvis_ring_write_q4",
         input_names=["K_q", "K_s", "K_b", "V_q", "V_s", "V_b", "k_new", "v_new", "wparams"],
         output_names=["done"],
         source=src,
@@ -1102,14 +1102,14 @@ static inline void {fn_name}(
 """
 
     k_p1 = mx.fast.metal_kernel(
-        name=f"macjarvis_ring_fa_v4_{kv_mode}_b{budget}_s{ns}_p1",
+        name=f"tinyjarvis_ring_fa_v4_{kv_mode}_b{budget}_s{ns}_p1",
         input_names=p1_inputs,
         output_names=["partial_o", "partial_m", "partial_l"],
         header=header,
         source=p1_src,
     )
     k_p2 = mx.fast.metal_kernel(
-        name=f"macjarvis_ring_fa_v4_s{ns}_p2_gated",
+        name=f"tinyjarvis_ring_fa_v4_s{ns}_p2_gated",
         input_names=["partial_o", "partial_m", "partial_l", "Q_proj"],
         output_names=["out"],
         source=p2_src,

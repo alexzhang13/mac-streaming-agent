@@ -11,7 +11,7 @@ This area is responsible for treating the user's macOS desktop as an environment
 
 ## What we know
 
-- MacJarvis tracks applications through both images (with cheap local OCR) and app-specific text scrapers (Browser, Notion, IDE, etc.), saving everything in a formatted text database for RAG and RLM retrieval. (user, 2026-11-29)
+- TinyJarvis tracks applications through both images (with cheap local OCR) and app-specific text scrapers (Browser, Notion, IDE, etc.), saving everything in a formatted text database for RAG and RLM retrieval. (user, 2026-11-29)
 - The [proposal](../sources/tinyml-project-proposal.md) names monitoring user workflows, continuous note-taking, and activity monitoring as target uses.
 - On this M4 Pro (macOS 26.5.2), `CGPreflightScreenCaptureAccess()` is `true` while `AXIsProcessTrusted()` is `false` in the terminal shell. Sensing therefore must degrade gracefully across macOS TCC permissions without blocking on unexpected permission dialogs. ([Environment sensing benchmarks](../experiments/env-sensing-benchmarks.md))
 
@@ -57,7 +57,7 @@ Candidate additional signals not yet implemented:
 
 - Should `.fast` automatically fall back to `.accurate @ 960px` once whenever a large window yields `< 250` characters (fixing the Safari small-font edge case)?
 - Once packaged as a signed menu bar app, will the user grant Accessibility permission so AX can bypass Vision OCR on text-heavy apps?
-- What is the retention policy for raw observation text in `~/.macjarvis/history.db` (e.g., rolling 30-day archive vs indefinite)?
+- What is the retention policy for raw observation text in `~/.tinyjarvis/history.db` (e.g., rolling 30-day archive vs indefinite)?
 
 ## Related
 

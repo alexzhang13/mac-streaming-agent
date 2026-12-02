@@ -45,7 +45,7 @@ def main():
 
     fig, axes = plt.subplots(3, 3, figsize=(15.5, 10.6), sharex="col")
     fig.suptitle(
-        "MacJarvis Fixed-Budget (8K / 16K / 32K) Ring FlashAttention — Continuous Decode & Unified-Memory Traffic\n"
+        "TinyJarvis Fixed-Budget (8K / 16K / 32K) Ring FlashAttention — Continuous Decode & Unified-Memory Traffic\n"
         "8 Full-Attention Layers (Qwen3.5-4B: Hq=16, Hkv=4, D=256, Compact Sink=1,053 tok inside Fixed Budget) on Apple M4 Pro",
         fontsize=12,
         fontweight="bold",

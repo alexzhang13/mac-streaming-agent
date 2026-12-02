@@ -39,7 +39,7 @@ H_Q = 16
 H_KV = 4
 HEAD_DIM = 256
 SCALE = HEAD_DIM**-0.5
-KEEP = 1053  # Exact compacted MacJarvis system prompt + tools sink token count!
+KEEP = 1053  # Exact compacted TinyJarvis system prompt + tools sink token count!
 PRE_WRAP_HEADROOM = 128
 DECODE_STEPS = 768  # Crosses BUDGET at step 128 and triggers 3 legacy 256-tok evictions!
 
@@ -245,7 +245,7 @@ def make_plot(all_rows: dict[tuple[int, str], list[dict]], summaries: list[dict]
 
     fig, axes = plt.subplots(3, 3, figsize=(15.5, 10.5), sharex="col")
     fig.suptitle(
-        "MacJarvis Fixed-Budget (8K / 16K / 32K) Ring FlashAttention — Continuous Decode Stream & Unified-Memory Traffic\n"
+        "TinyJarvis Fixed-Budget (8K / 16K / 32K) Ring FlashAttention — Continuous Decode Stream & Unified-Memory Traffic\n"
         "8 Full-Attention Layers (Qwen3.5-4B Geometry: Hq=16, Hkv=4, D=256, Compact Sink=1,053 tok inside Fixed Budget) on Apple M4 Pro",
         fontsize=12,
         fontweight="bold",
