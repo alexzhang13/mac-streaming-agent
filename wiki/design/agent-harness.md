@@ -2,7 +2,7 @@
 title: Agent harness
 type: design
 status: draft
-updated: 2026-11-29
+updated: 2026-12-03
 ---
 
 # Agent harness
@@ -10,6 +10,10 @@ updated: 2026-11-29
 This area is responsible for the always-on loop around the model: what goes into the token stream, when the model generates, which tools it has, and how it keeps working across hours and days.
 
 ## What we know
+
+### Notification audit and refinements (2026-12-03)
+
+The user rejects treating unchanged pixels as exhausted information (user, 2026-12-03). This supersedes the earlier full-blast same-screen notification ban. Distinct advice can now pass on the same screen; repeats remain checked even after pixel changes. Live mode reconsiders captured evidence every five seconds or the configured notification interval, subject to the existing compute strategy. A later refinement rotates up to eight recent window passages and requires source evidence in live notification calls. The [audit](../experiments/notification-quality.md) records 0/14 useful live and 1/9 useful on targeted replay despite exact source matching. Live instructions now load per tick without a duplicate sink copy, and sent history is scoped to the focused source. Opt-in experimental grounding and same-model review stages (default off) are not a validated quality fix; the grounding trial was stopped by the swap guard after a partial 1/2 useful result.
 
 From the [proposal](../sources/tinyml-project-proposal.md).
 
@@ -54,19 +58,20 @@ What the user specified (2026-11-29):
 
 How it works (`core/agent/loop.py`, one thread):
 
-- **Tick**, every 0.5 s: sample the sensors, let the policy pick a strategy, observe the screen when due, write the HUD file. The environment appends each new observation to the folder's `log/`, with or without a model.
-- **Work**, after each tick, when a model is loaded and the strategy lets it run: feed the waiting observations into the stream, then answer a waiting question, or take a background turn if there is something new and `think_interval_s` has passed.
+- **Tick**, every 0.5 s (screen polling defaults to 1 s): sample the sensors, let the policy pick a strategy, observe the screen when due, write the HUD file. The environment appends each new observation to the folder's `log/`, with or without a model.
+- **Work**, after each tick: feed pending observations and process new information without an added delay by default (`think_interval_s=0`). Live mode coalesces a backlog into the latest full observation; the complete captured history remains on disk. Adaptive pacing is opt-in. Questions still take priority.
 - **A stop.** When the screen has not changed for `stall_s` (180 s), the model gets one background turn that says so, once for each unchanged stretch. This is how it can notice that the user has stopped writing. (built 2026-11-29 after the user asked for notifications when they stop or are stuck)
 - **The clock.** Stamps and the think, notify and stall intervals read `agent.clock`, which is the wall clock unless a simulated day passes its own.
 - **The stream** has three kinds of user turn: `[OBS time] App — window` for an observation, fed without asking for a reply; `[TICK time]` for a background turn; `[ASK time]` for a question from the user.
-- **A turn** is the model writing, its tool calls running, and the results going back in as `<tool_response>` turns, for at most six rounds of 500 tokens.
+- **A turn** is the model writing, its tool calls running, and the results going back in as `<tool_response>` turns, for at most six rounds of 500 tokens for questions/selective turns; live commentary is limited to two rounds of 128 tokens.
 - **A background turn is taken back out of the stream when it ends** (D26, built 2026-11-29). The stream is marked before the turn and rolled back after it (`StreamingLLM.mark` and `rollback`): the attention caches drop the turn's entries and the recurrent layers get back the state they had. A unit test checks that the next reply is token for token what it would be had the turn never happened. The window therefore holds observations, questions and answers, and none of the model's own background work. Tokens evicted to make room during the turn stay evicted. A turn cut short by a question or an unload is also taken back, and is taken again later.
-- **The tick message carries the notes and the steps** (D26). Since the model no longer sees its earlier turns, each tick opens with `now.md`, the last three journal lines, the names of the topic notes and the last three notifications sent, then lists what to do. There are two sets of steps: `core/prompts/tick_new.md` for new observations and `core/prompts/tick_stalled.md` for a screen that has stopped changing.
+- **The tick message carries instructions, without saved-memory reinjection** (changed 2026-12-02, user request). It includes time, observation/stall status and the new/stalled steps. It no longer reads or inserts `now.md`, journal lines, topic names or past notifications. Those remain on disk and available through `read`/`search`. Prompts prioritize the newest surviving `[OBS]` and explicitly treat retrieved notes as historical records. This supersedes the D26 automatic note injection; background rollback and harness journal append remain in place.
 - **The journal is written by the harness** (D26). The first line of the model's closing words on a tick, unless it is `IDLE`, is appended to the day's journal as `- HH:MM line`. A `write` to a journal file by the model is always an append.
 - **Two checks on `notify`** (D27, built 2026-11-29, `core/agent/loop.py`). A notification sharing 60% of its words (four letters and longer) with one sent today is refused, and the model is told when it sent it. A notification worded as a find ("Are you looking for", "It was in", "found", "this morning" and similar), or carrying a `quote`, is sent only if the quote is at least 12 characters, is in the first 600 characters of a passage under `log/` that `search` returned on this turn, and was not on the screen in the last 10 minutes. The user is shown the body, then `Seen in <window> at HH:MM: "<quote>"`. The agent's own notes are not accepted as a source, because in one run it had written its wrong answer into a topic note. Limits: the wording test is a list of phrases and can be dodged or tripped; a fact whose log has been trimmed away can no longer be quoted; the thresholds are placeholders.
 - **Trim.** When the policy says TRIM_MEMORY, the window is cut to the sink plus 2,048 tokens of the newest history (D24), and can grow back to the budget once the strategy is ECO_CRUISE or better.
 - **Pacing.** After every model step the loop ticks again, sleeps to hold the strategy's duty cycle, and waits while the strategy says pause. An unload ordered by the policy, or a question from the user, stops a background turn between tokens. A stopped turn is closed properly, so the stream stays well formed. A question is not throttled; only an unload stops it.
 - **Persistence.** The KV cache is written to `kv.safetensors` on shutdown, before every unload, and every five minutes after a turn. On load it is restored if the model and the sink are the same. If only the prompt or the tools changed, the saved window is fed again behind the new sink. The file is outside the memory folder.
+- **Context reset** (2026-12-02, user request). A HUD control-file request stops background work and applies `StreamingLLM.reset()` between turns, after any rollback. The saved KV file and pending observation/image buffers are cleared; external memory remains retrievable. The next capture seeds full current screen text within policy limits, and generation invalidation rejects a pre-reset in-flight result. Requests are acknowledged in the HUD; the reset path also works while the model is unloaded, without loading one.
 - **Debug mode** prints every step and appends it to `trace.jsonl`: observations, strategy changes, each thing the model writes, each tool call with its result, notifications, loads and saves. The HUD's context line shows what the agent is doing.
 
 Tools, in the format Qwen3.5's chat template teaches when given tools (`<tool_call><function=name><parameter=key>` with plain text values, so code needs no escaping). They are part of the sink, which is 1,734 tokens with the prompt (measured in the second live run, 2026-11-29; 1,635 before the prompt changes of that day).
@@ -78,7 +83,103 @@ Tools, in the format Qwen3.5's chat template teaches when given tools (`<tool_ca
 | `read` | A file in the folder, or a directory listing. |
 | `write` | Replace or append one of the agent's own files. |
 | `python` | A macOS Seatbelt-sandboxed Python session (`sandbox-exec`) whose working directory is the memory folder (plus optional read-only `CONTEXT_DIR` mount), exposing `search()`, `timeline()`, `subagent()`, and batched `subagents()`. |
-| `notify` | A notification card in the HUD. At most one per `notify_interval_s`, and none while answering a question; a refused call tells the model why. |
+| `notify` | A HUD card. In default live mode, generated commentary can arrive immediately; captured-text fallback targets 5 s updates. In selective mode the interval is a minimum cooldown. Model notifications are refused while answering a question. |
+
+### Asynchronous sensing (2026-12-02)
+
+Live capture now runs on a single owning worker with a bounded completion queue; native/SQLite resources never move across threads. `tick()` drains completed batches on every control tick and appends their original-timestamp evidence to the stream inbox. `run()` starts capture before model loading. The model and retrieval tools still execute on the agent thread. Context reset invalidates queued/in-flight capture generations and clears the old screen timeline. See [Activity sensing](activity-sensing.md) for ownership, overflow, cancellation and replay compatibility.
+
+A stalled capture no longer blocks controls/HUD/model execution. It can still delay new information; synchronous model/tool calls can still delay consumption and notifications. Configured cadence is not a measured end-to-end latency guarantee. Debug capture age/queue/error readings expose this distinction.
+
+### Interrupted prefill cleanup (fixed 2026-12-02)
+
+A user-provided traceback showed `_Stop("new observations")` being masked by `UnboundLocalError: logits` in `StreamingLLM.feed` recovery. `_pace` executes after committing each chunk, including the final one. If interrupted there, all tokens are already fed, but cleanup attempted `_feed([])`, whose loop never defines logits. Recovery now only feeds a nonempty remaining tail, restores the pacing callback, and propagates the original stop for normal turn rollback. Regression checks cover final partial/full chunks, multi-chunk boundaries and a partially completed feed without loading a model. Targeted checks: 22 passed. This changes interruption cleanup, not the capture policy or context budget.
+
+### Freshness bottlenecks checked 2026-12-02
+
+Source inspection (`core/agent/loop.py`, `core/control/strategies.py`, `core/env/schema.py`, and `core/prompts/tick*.md`) distinguishes capture, ingestion and reasoning:
+
+- Defaults revised at the user's request on 2026-12-02: balanced polling is 1 s, adaptive enforcement is off, commentary is on, and the added think delay is 0. Explicit adaptive mode still uses Eco/minimal sensing at 6/10 s and may pause.
+- Background turns yield at a pacing boundary after 2 s when observations are waiting, then roll back before the queue is fed. Pending observations are also checked immediately before executing background tools, preventing an old-screen notification from being sent after a newer capture is already queued. Live backlog processing keeps the newest full observation; earlier captures remain in logs. Direct answers are not interrupted by new observations.
+- The live notification target is 5 s since the last notification. The sensor tick can emit an explicitly labelled captured-screen excerpt while model generation is still in progress, including when the screen is unchanged; its age is visible. Generated commentary may arrive sooner. Capture now blocks only its worker; synchronous tool/prefill calls can still delay the consumer, so this is not a hard wall-time guarantee. No live cadence measurement was performed.
+- Stream observations include at most 1000 characters of delta/full body. Before the 2026-12-02 fix, `_tick_prompt` repeated saved notes and sent summaries. This was removed in response to the user. New observations are still referenced by count and must survive in earlier KV; bounded latest-state injection is not implemented.
+- Background turns **are rolled back**, including their generated text, so their raw output remaining in KV is not the mechanism. Their writes, journal summaries and notifications persist separately; after the 2026-12-02 fix they return through explicit retrieval rather than automatic tick injection.
+- The recorded [fan-silence run](../experiments/fan-silence-under-load.md) saw 14 trims in five minutes and context pinned at 3212 tokens in 45/148 samples. This is evidence of policy churn in that run, not a reading of the current process.
+
+Candidate next step: keep a bounded latest-observation snapshot and place its timestamp/evidence directly in each decision prompt, mark summaries as older derived memory, and recheck freshness before notifications. Backlog prioritization is now implemented in live mode; history is retained on disk. Add capture/ingestion/decision ages to the HUD before tuning throughput or policy. Latest-prompt injection and HUD age metrics remain proposals. The user explicitly requested an unthrottled default; adaptive protections remain available through an opt-in flag.
+
+### Capture is off the agent thread, and what that changed (measured 2026-12-02)
+
+The freshness notes above were source inspection and ended with "no live cadence measurement was
+performed". One has now been made, without a model, and it settles the capture half of the
+question. See [Environment sensing benchmarks](../experiments/env-sensing-benchmarks.md) §4.
+
+- The slow updates the user reported were **blocking captures on the agent's only thread**. In the
+  recorded 13:50–14:06 run, `ocr_window` timed out seven times at 10–25 s, and the loop's event
+  gaps cluster at 27–34 s as a result. The 5 s update target could not be met because nothing in
+  the loop ran while a capture was outstanding.
+- `AsyncScreenCapture` (`core/agent/capture.py`) now owns the native client and the SQLite store on
+  its own thread; the loop polls finished results and never waits for OCR. A generation counter
+  invalidates results queued across a budget change or a context reset, and the queue drops its
+  oldest entry rather than growing.
+- Measured after the change: `tick()` median **44.3 ms**, max **58.4 ms**; observation gap median
+  **1.01 s** against a 1.0 s configured poll; `dropped=0 discarded=0 capture_failures=0`. A hung
+  daemon now costs a late frame, not the agent.
+- The model half has now been measured too, on a guarded 180 s `--with-llm` run the user agreed to:
+  **observation → notification median 6.69 s** (min 4.74, max 18.71), `tick` → first model output
+  median 5.34 s, `sensing_failed` = 0. Down from the 27–34 s event gaps of the broken run, and still
+  above the 5 s target.
+- **The 1 s poll and the 2 s background yield were working against each other.** The model needs
+  ~5.3 s to its first output, so a turn was usually preempted before it finished: **18 of 25 turns
+  (72%) ended `stopped: new observations`, and only 9 of 25 (36%) produced a notification or
+  journal line**. Most of what was left of the latency was turns being restarted and rolled back,
+  not any one slow step.
+- **Fixed 2026-12-02 by making the yield depend on which window the update is for.** A turn gives
+  way after `YIELD_S` (2 s) only when the newest observation comes from a *different* window, since
+  then it is writing about a screen the user has left. While they are still on the same window it
+  runs to `SAME_SCREEN_YIELD_S` (15 s) instead. The agent tracks `_latest_context_key` from each
+  observation and `_turn_context_key` for the running turn.
+
+### A stop on the last chunk crashed the agent (fixed 2026-12-02)
+
+`StreamingLLM.feed` finishes a stopped turn by running whatever tokens are left, so the stream stays
+well formed. But `_feed` commits each chunk *before* calling `pace`, so a stop on the **final**
+chunk left nothing to finish: the leftover slice was empty, the chunk loop never ran, and `_feed`
+returned an unbound `logits`. The `UnboundLocalError` escaped `feed` and killed the whole agent
+process from `run()`.
+
+This was reached constantly rather than rarely, because the pacing stop above fires on most
+background turns. `_feed` now returns `None` when there is nothing to run, and `feed` skips the
+finishing call when the stop landed on the last chunk. Pinned by
+`tests/test_streaming.py::test_a_stop_on_the_last_chunk_finishes_the_turn_instead_of_crashing`.
+
+### The daemon now exits when its agent dies (fixed 2026-12-02)
+
+`MacObserver --daemon` ends on EOF from stdin, which only works between requests: capture and Vision
+OCR run on the same loop, and a refused screen-recording grant makes ScreenCaptureKit stall inside
+one. Two daemons were found reparented to launchd, ~17% CPU each, long after their agents had gone.
+The daemon now watches `getppid()` on its own thread and exits when the parent goes away, which
+holds while the main loop is stuck and even when the agent is SIGKILLed. Verified by killing an
+owner process with SIGKILL: the daemon exits within ~1 s.
+
+### A replaced sampler must turn speculation off (2026-12-02)
+
+Speculative decoding verifies draft tokens against the distribution named by `sampling`, which is
+what makes it lossless; it never calls `self.sampler`. `StreamingLLM.__init__` already refused the
+unsafe combination when a sampler was passed to the constructor, but a sampler **assigned after
+construction** was silently ignored while speculation stayed on, so the reply stopped being the one
+that sampler draws. `sampler` is now a property whose setter turns speculation off unless
+`speculative=True` was asked for by name.
+
+This was found through the tests, not the runtime: the agent's scripted tests install their sampler
+after construction, and draft tokens were being spliced into their replies (`Q3` → `pr3`, `notify` →
+`skinotify`). Eight of fifteen `tests/test_agent.py` cases failed because of it, which had hidden
+the agent-loop coverage entirely. `tests/test_streaming.py` now pins the invariant. The production
+path was never affected: `core/agent/loop.py` passes `sampler=None`, so speculation there is exact.
+
+### Eviction instead of unconditional note reinjection
+
+The user rejects repeatedly putting old notes back in front of the model and proposes willingness to evict, referencing CLM (user, 2026-12-02). See [Context Language Models](../sources/context-language-models.md). The prior latest-state proposal should not be read as preserving unconditional injection of old notes: removing that injection is the immediate recommendation. Keep durable files retrievable rather than mandatory prompt content. A model-editable live context is a further runtime capability; current file tools only edit external memory. Arbitrary edits must account for cached attention and hybrid recurrent state and respect foreground compute limits. Implemented 2026-12-02: `_tick_prompt` no longer reads saved notes, lists topic files, or loads previous notifications. Tick/system instructions now request relevant retrieval and prioritize recent observations. Existing ring eviction, resource policy, notification repeat/quote checks and memory files are retained. No arbitrary context-editing tool or queue scheduling change was added. Lightweight tests cover both tick types and confirm saved files remain readable/searchable without a model run.
 
 ### Depth-1 Batched Sub-Agents & Global KV-Cache Pool (`core/harness/pool.py`, 2026-11-29)
 
@@ -88,7 +189,7 @@ Tools, in the format Qwen3.5's chat template teaches when given tools (`<tool_ca
 
 Picked by the agent, not by the user, and easy to change:
 
-- `think_interval_s` is 60 s and `notify_interval_s` is 300 s. Neither is tuned.
+- Current user-requested defaults (2026-12-02): `think_interval_s=0`, `notify_interval_s=5`, `chatty=True`, `enforce_policy=False`. These supersede the original 60/300 s and interim 20/90 s defaults; no model run has validated the new live cadence.
 - Thinking stays off, as in the chatbot.
 - A sub-agent is a fresh stream of the same loaded weights with its own small KV cache, never a second copy of the model.
 - The prompt is `core/prompts/agent.md`.
@@ -143,3 +244,27 @@ How the cache works, and how it compares with the authors' code, is on the [Stre
 - [Activity sensing](activity-sensing.md)
 - [User interaction](user-interaction.md)
 - [Reading list](../sources/reading-list.md), for the always-on agent works
+
+## Observation drain could starve the model tick (measured, fixed 2026-12-03)
+
+`_feed_inbox()` drained the observation queue with `while self._inbox:` while the observer thread
+appended to that same queue concurrently. One observation is ~2 600 characters (~650 tokens) and
+measured prefill on this machine is ~700 tok/s, so a new observation can arrive at least as fast as
+one is consumed. The drain then does not terminate on backlog, and because `work()` only reaches
+its tick branch *after* `_feed_inbox()` returns, the model takes no turn for as long as the drain
+continues. Coalescing cannot help: it runs once on entry, before the loop.
+
+Measured in a `--full-blast --duration 380` run (M4 Pro, 24 GB, `Qwen3.5-4B-MLX-4bit`): after an
+IDLE at t=74.8 s the next tick did not start until t=121.8 s — **47 s with no model turn** — and
+that tick reported "The last 34 [OBS] messages are new". 34 x ~650 tokens is ~22 K tokens of
+prefill, ~31 s at 704 tok/s, with screen capture and OCR making up the rest. This was the largest
+single cadence gap in the run; the surrounding tick gaps were 6-9 s.
+
+The drain is now bounded to the queue length observed at entry, so `work()` always reaches its tick
+branch. Observations arriving mid-drain wait for the next call, where coalescing collapses them to
+the newest window per header rather than replaying every intermediate frame. This loses no window:
+coalescing already keeps the latest frame per window, and a frame superseded within a few hundred
+milliseconds was never going to be reasoned about separately.
+
+Note this interacts with notification cadence but is not a notification feature: any work the model
+does on a schedule was subject to the same starvation.

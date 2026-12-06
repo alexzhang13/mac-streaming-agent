@@ -2,7 +2,7 @@
 title: Decisions
 type: project
 status: draft
-updated: 2026-11-26
+updated: 2026-12-03
 ---
 
 # Decisions
@@ -43,3 +43,5 @@ These come from the [proposal](../sources/tinyml-project-proposal.md). They are 
 - **D25. What notifications are for.** (user, 2026-11-29) If the user is writing and stops, or is stuck on the structure, the agent notifies. If they are looking for something, it suggests looking it up at a certain website or in a certain application. If they are trying to remember something, it draws from memory and asks whether they are looking for X. The agent is tested on long streamed tasks, up to the 500K-token range. See [User interaction](../design/user-interaction.md) and [Agent harness](../design/agent-harness.md).
 - **D26. A background turn is not kept in the stream; the tick carries the notes and the steps; the harness writes the journal.** (user, 2026-11-29) Chosen after the long-run pilot, in which the model copied its own earlier turns: it overwrote the journal 118 times, narrated in notifications, then stopped notifying, and never searched its memory. Each background turn is rolled back out of the KV cache when it ends, each tick message shows the notes as they stand and lists the steps for the situation, and the journal is appended by the harness from the model's closing line. Not yet shown to help: the rerun was stopped early. See [Agent harness](../design/agent-harness.md) and [the long run](../experiments/agent-long-run.md).
 - **D27. The harness refuses a repeated notification, and a notification about something remembered has to quote the log.** (user, 2026-11-29) Chosen after a run in which the agent told the user a wrong number as found and sent one notification ten times. A notification sharing 60% of its words with one sent today is refused. One that says something was found in memory, or carries a `quote`, is sent only if the quoted words are in a passage under `log/` that `search` returned on that turn and were not on the screen in the last ten minutes; the user is shown the quote and the window and time it was seen in. The agent's own notes do not count as a source. See [Agent harness](../design/agent-harness.md).
+
+- **D28. Keep the original Qwen3.5-4B MLX4-bit model as the current default.** (user,2026-12-03) After the9B cancellation and8-bit preflight/memory stop, the user chose to stay with `mlx-community/Qwen3.5-4B-MLX-4bit`. This is a model selection, not a claim that notification usefulness is solved. See [precision/policy pilot](../experiments/model-policy-precision.md).

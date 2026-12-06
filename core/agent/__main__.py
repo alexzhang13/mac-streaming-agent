@@ -57,13 +57,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--memory-cap-mb", type=int, default=DEFAULT_CAP_BYTES >> 20, help="Size cap of the memory folder")
     parser.add_argument("--state-dir", type=Path, default=None, help="Where the KV cache file, the index and the trace go")
     parser.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help="Tokens in the sliding window")
-    parser.add_argument("--think-interval", type=float, default=60.0, help="Least seconds between background turns")
-    parser.add_argument("--notify-interval", type=float, default=300.0, help="Least seconds between notifications")
+    parser.add_argument("--think-interval", type=float, default=0.0, help="Seconds between background turn starts (0: process new observations immediately)")
+    parser.add_argument("--notify-interval", type=float, default=5.0, help="Live update target in seconds; notification cooldown in selective mode")
     parser.add_argument("--window-id", type=int, default=None, help="Observe only this window, not the frontmost one")
-    parser.add_argument("--ignore-policy", action="store_true", help="Show the strategy but do not act on it")
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--adaptive-policy", dest="enforce_policy", action="store_true",
+                        help="Opt in to adaptive pacing, pauses, memory trimming and unloading")
+    policy.add_argument("--ignore-policy", dest="enforce_policy", action="store_false",
+                        help="Run at S0 without adaptive throttling (the default)")
+    parser.set_defaults(enforce_policy=False)
+    # Separate from --ignore-policy, which only turns the resource policy off. --full-blast also
+    # takes off everything that holds a notification back, so the only thing that keeps the agent
+    # quiet is the screen not having changed (user, 2026-12-02).
+    parser.add_argument("--full-blast", action="store_true",
+                        help="S0 and no backoff at all: a turn per screen change, nothing suppressed")
+    commentary = parser.add_mutually_exclusive_group()
+    commentary.add_argument("--chatty", dest="chatty", action="store_true",
+                            help="Live commentary with five-second screen updates (the default)")
+    commentary.add_argument("--quiet", "--no-chatty", dest="chatty", action="store_false",
+                            help="Selective helpful notifications; no periodic screen updates")
+    parser.set_defaults(chatty=True)
     parser.add_argument("--ask", default=None, help="Ask the running agent a question and print its answer")
     parser.add_argument("--ask-timeout", type=float, default=180.0, help="Seconds to wait for the answer to --ask")
     args = parser.parse_args(argv)
+    if args.full_blast:
+        if args.enforce_policy:
+            parser.error("--full-blast and --adaptive-policy ask for opposite things")
+        args.enforce_policy = False
     state_dir = args.state_dir if args.state_dir is not None else args.hud_state.parent
     if args.ask is not None:
         return ask_running_agent(state_dir, args.ask, args.ask_timeout)
@@ -89,6 +109,9 @@ def main(argv: list[str] | None = None) -> int:
             memory=memory,
             save_images=save_images,
             image_max_width=args.image_max_width,
+            # Full blast senses on its own profile: a 0.5 s poll and dedup that only fires on an
+            # all-but-identical screen, so "the screen changed" means what the user means by it.
+            capture_profile="blast" if args.full_blast else None,
         ) as env:
             agent = TinyJarvisAgent(
                 env,
@@ -105,7 +128,9 @@ def main(argv: list[str] | None = None) -> int:
                 think_interval_s=args.think_interval,
                 notify_interval_s=args.notify_interval,
                 window_id=args.window_id,
-                enforce_policy=not args.ignore_policy,
+                enforce_policy=args.enforce_policy,
+                no_backoff=args.full_blast,
+                chatty=args.chatty,
             )
             if args.notify:
                 agent.notify("TinyJarvis", args.notify, search_hint=args.search_hint)

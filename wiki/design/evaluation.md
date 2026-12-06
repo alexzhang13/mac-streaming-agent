@@ -2,7 +2,7 @@
 title: Evaluation
 type: design
 status: draft
-updated: 2026-12-01
+updated: 2026-12-03
 ---
 
 # Evaluation
@@ -10,6 +10,10 @@ updated: 2026-12-01
 This area is responsible for how we measure the system: the benchmarks that feed the cost model, the definition of interference, and the baselines the adaptive agent is compared against.
 
 ## What we know
+
+### Notification audit and refinements (2026-12-03)
+
+Notification evaluation now preserves full emitted text and evidence and scores groundedness, usefulness, specificity, novelty and timing independently of emission rate. A reusable local dossier generator and evaluator instructions live in experiments/env/review_notifications.py and notification-review-agent.md. The [live audit](../experiments/notification-quality.md) rated 0/3 baseline and 0/14 after initial sensing/static-screen changes useful. A later six-scenario/ten-turn targeted replay rated only 1/9 useful; an opt-in grounding trial stopped at 3 MB free swap with only two scenarios complete and 1/2 useful. Expected fixture judgments are withheld from model inputs. These development fixtures are not held-out live evidence. The scenes were not controlled A/B inputs. Every delivered ID was sampled in the second run’s HUD JSON, which does not establish rendering or usefulness.
 
 From the [proposal](../sources/tinyml-project-proposal.md): benchmark several quantized models, study size, precision, context, and concurrent apps, and turn those runs into the cost model the [adaptive compute](adaptive-compute.md) controller uses.
 
@@ -19,6 +23,10 @@ A full real-model interference and closed-loop benchmark suite is now built in `
 - **Independent foreground app proxies (`workloads.py`):** `fg_gpu` (4× 2048² FP16 Metal GEMMs, `10.11 ms` solo), `fg_membw` (144 MB NumPy triad + zlib, `40.05 ms` solo), `fg_cpu_ui` (6-core CPU + interactive UI frame probe, `1.58 ms` solo), and guarded `fg_mem_burst` (1 GB anonymous dirty mmap).
 - **Agent-side metrics:** real-time `tok/s`, per-token execution latency, OS `ri_phys_footprint`, MLX active/cache MB, KV bytes, load/reload/mitigation latencies, and total system energy (Joules via `AppleSMC PSTR`).
 - **Static vs. Adaptive head-to-head (Exp 6):** Over a 52 s mixed workload, our DVFS-aware adaptive controller beat the static unthrottled baseline on every user and thermal metric: `fg_gpu` mean `10.76 -> 10.09 ms` (full solo speed), `fg_ui` p99 `2.31 -> 1.91 ms` (`−17.3%`), peak SoC die temp `69.5 -> 62.8 °C` (`−6.6 °C`), total energy `3,407 -> 2,236 J` (`−34.4%`), peak compression `1,395 -> 1,034 MB/s` (`−25.9%`), while still generating `1,267` background tokens during idle windows.
+
+## Proposed interactive demo testbed (2026-12-02)
+
+The user requested a creative, general-workflow environment that is easy to demonstrate and tracks overall model usage. [Opening Night](demo-testbed.md) proposes a fictional local festival-production desktop spanning mail, chat, budget and an editable handover document. It includes evolving facts, cross-source contradictions, persistent recall after an explicit context reset, and an endurance variant for natural eviction. Ground-truth availability must follow actual captures; model-only watts must not be inferred from device power. This is a design proposal only, with no implementation or model run yet.
 
 ## Long-horizon streaming quality suite (`experiments/benchmarks/streaming_suite/`)
 

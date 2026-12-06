@@ -17,7 +17,14 @@ struct HudMetrics: Codable {
     var pcpu_active_pct: Double?
     var on_battery: Bool
     var battery_pct: Int?
+    var agent_cpu_pct: Double?
+    var agent_power_w: Double?
     var agent_footprint_mb: Double
+    var swap_used_gib: Double?
+    var pressure_level: Int?
+    var gpu_pstate: Double?
+    var fan_rpm: Double?
+    var ecpu_active_pct: Double?
 }
 
 struct HudPressure: Codable {
@@ -37,6 +44,18 @@ struct HudStrategy: Codable {
     var capture_profile: String
     var reason: String
     var tok_s: Double?
+    var enforced: Bool?
+    var running: String?
+    var paused: Bool?
+
+    var displayedCode: String { running ?? code }
+    /// True when the agent is taking no turns at all, so the HUD can say so instead of
+    /// leaving a paused agent looking identical to a broken one.
+    var isPaused: Bool { paused ?? false }
+    var displayedLevel: Int {
+        guard enforced == false else { return level }
+        return 0 // full-blast pins S0 even when the policy recommends a lower capability
+    }
 }
 
 struct HudNotification: Codable, Equatable {
@@ -47,11 +66,37 @@ struct HudNotification: Codable, Equatable {
     var search_hint: String?
 }
 
+struct HudEvidence: Codable {
+    var captured_at: Double
+    var text: String
+}
+
+struct HudNotificationRecord: Codable, Identifiable {
+    var id: String
+    var title: String
+    var body: String
+    var ts: Double
+    var evidence: [HudEvidence]
+}
+
 struct HudContextInfo: Codable {
     var window_tokens: Int
     var budget_tokens: Int
+    var cache_bytes: Int?
     var inbox_pending: Int
     var index_db: String?
+}
+
+struct HudCaptureStatus: Codable {
+    var in_flight: Bool
+    var running: Bool
+    var queued: Int
+    var dropped: Int
+    var last_capture_ms: Double?
+    var in_flight_age_s: Double?
+    var observation_age_s: Double?
+    var last_error: String?
+    var last_capture_error: String?
 }
 
 struct HudSnapshot: Codable {
@@ -65,14 +110,23 @@ struct HudSnapshot: Codable {
     var pressure: HudPressure?
     var memory_root: String?
     var context: HudContextInfo?
+    var capture: HudCaptureStatus?
     var last_context: String
     var notification: HudNotification?
+    var notification_history: [HudNotificationRecord]?
+    var notification_log: String?
+    var control_dir: String?
+    var ask_dir: String?
+    var context_reset_id: String?
+    var context_reset_error: String?
     var debug_tab: String?
 }
 
 enum DebugTab: String, CaseIterable, Identifiable {
     case metrics = "Metrics"
+    case history = "History"
     case context = "Context"
+    case notifications = "Sent"
 
     var id: String { rawValue }
 }
@@ -113,10 +167,24 @@ final class HudStore: ObservableObject {
     @Published var debugVisible: Bool
     @Published var dismissedNotificationId: String?
     @Published var activeTab: DebugTab = .metrics
+    @Published var metricHistory = MetricHistoryBuffer()
     @Published var selectedCategory: ContextCategory = .all
     @Published var contextFiles: [ContextFileItem] = []
     @Published var selectedPreview: ContextPreview?
     @Published var contextTotalBytes: Int64 = 0
+    @Published var contextResetPending = false
+    @Published var policyStatus: String?
+    @Published var contextResetStatus: String?
+    /// One-off questions typed into the notification panel.
+    @Published var askDraft: String = ""
+    @Published var askPending = false
+    @Published var askQuestion: String?
+    @Published var askAnswer: String?
+    @Published var askStatus: String?
+    private var askRequestID: String?
+    private var askRequestedAt: Date?
+    private var contextResetRequestID: String?
+    private var contextResetRequestedAt: Date?
 
     let stateURL: URL
     private let cliMemoryURL: URL?
@@ -170,6 +238,25 @@ final class HudStore: ObservableObject {
         return n
     }
 
+    /// The ask box sits in the notification panel and stays there with nothing to report, so a
+    /// question can be asked at any time. "Close All Panels" puts it away until asked for again.
+    @Published var askBoxVisible = true
+
+    func closeNotifyPanel() {
+        dismissNotification()
+        askBoxVisible = false
+    }
+
+    func showAskBox() {
+        askBoxVisible = true
+    }
+
+    func closeDebugPanel() {
+        // A later snapshot must not reopen a panel the user explicitly closed.
+        cliForcedDebug = true
+        debugVisible = false
+    }
+
     func dismissNotification() {
         if let id = snapshot?.notification?.id {
             dismissedNotificationId = id
@@ -180,6 +267,100 @@ final class HudStore: ObservableObject {
         activeTab = tab
         if tab == .context {
             refreshContextIndex(force: true)
+        }
+    }
+
+    /// Turn the resource policy's enforcement on or off in the running agent.
+    ///
+    /// The strategy keeps being computed and reported either way, so the HUD still shows what
+    /// the policy would do; only whether the agent obeys it changes.
+    func setPolicyEnforcement(_ enforced: Bool) {
+        guard let path = snapshot?.control_dir else { return }
+        let directory = URL(fileURLWithPath: path)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data((enforced ? "on" : "off").utf8)
+                .write(to: directory.appendingPathComponent("policy.request"), options: .atomic)
+            policyStatus = enforced ? "Policy on — backing off under load" : "Policy off — full speed"
+        } catch {
+            policyStatus = "Could not change policy: \(error.localizedDescription)"
+        }
+    }
+
+    func resetContext() {
+        guard let path = snapshot?.control_dir else { return }
+        let requestID = UUID().uuidString.lowercased()
+        let directory = URL(fileURLWithPath: path)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data(requestID.utf8).write(to: directory.appendingPathComponent("reset-context.request"), options: .atomic)
+            contextResetRequestID = requestID
+            contextResetRequestedAt = Date()
+            contextResetPending = true
+            contextResetStatus = "Reset requested…"
+        } catch {
+            contextResetStatus = "Could not request reset: \(error.localizedDescription)"
+        }
+    }
+
+    /// Hand a question to the running agent and wait for its answer.
+    ///
+    /// Same protocol as `python -m core.agent --ask`: the question is written to a `.partial`
+    /// and renamed to `.question` so the agent never reads a half-written file, and the answer
+    /// comes back as `<id>.answer`. The agent answers unthrottled and ahead of background work.
+    func submitAsk() {
+        let text = askDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        guard let path = snapshot?.ask_dir else {
+            askStatus = "Restart the agent to ask from here."
+            return
+        }
+        guard snapshot?.mode == "llm" else {
+            askStatus = "No model is loaded; start the agent with --with-llm."
+            return
+        }
+        let requestID = UUID().uuidString.lowercased().prefix(8).description
+        let directory = URL(fileURLWithPath: path)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let partial = directory.appendingPathComponent("\(requestID).partial")
+            try Data(text.utf8).write(to: partial, options: .atomic)
+            try FileManager.default.moveItem(at: partial, to: directory.appendingPathComponent("\(requestID).question"))
+            askRequestID = requestID
+            askRequestedAt = Date()
+            askPending = true
+            askQuestion = text
+            askAnswer = nil
+            askStatus = nil
+            askDraft = ""
+        } catch {
+            askStatus = "Could not ask: \(error.localizedDescription)"
+        }
+    }
+
+    func clearAsk() {
+        askRequestID = nil
+        askRequestedAt = nil
+        askPending = false
+        askQuestion = nil
+        askAnswer = nil
+        askStatus = nil
+    }
+
+    /// Pick up the answer the agent wrote, if it is there yet.
+    private func pollAsk() {
+        guard askPending, let requestID = askRequestID, let path = snapshot?.ask_dir else { return }
+        let answer = URL(fileURLWithPath: path).appendingPathComponent("\(requestID).answer")
+        if let data = try? Data(contentsOf: answer), let text = String(data: data, encoding: .utf8) {
+            askAnswer = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            askPending = false
+            askStatus = nil
+            askRequestID = nil
+            try? FileManager.default.removeItem(at: answer)
+        } else if let at = askRequestedAt, Date().timeIntervalSince(at) > 180 {
+            askPending = false
+            askRequestID = nil
+            askStatus = "No answer in 3 minutes. Is the agent still running?"
         }
     }
 
@@ -335,6 +516,16 @@ final class HudStore: ObservableObject {
         if let data = try? Data(contentsOf: stateURL),
            let decoded = try? JSONDecoder().decode(HudSnapshot.self, from: data) {
             self.snapshot = decoded
+            if metricHistory.shouldAppend(at: decoded.ts) {
+                metricHistory.append(MetricHistorySample(snapshot: decoded))
+            }
+            if let requestID = contextResetRequestID, decoded.context_reset_id == requestID {
+                contextResetPending = false
+                contextResetStatus = decoded.context_reset_error.map { "Reset failed: \($0)" }
+                    ?? "Context reset. Saved memory kept."
+                contextResetRequestID = nil
+                contextResetRequestedAt = nil
+            }
             if decoded.debug_mode && !cliForcedDebug {
                 self.debugVisible = true
                 self.cliForcedDebug = true
@@ -345,9 +536,17 @@ final class HudStore: ObservableObject {
                     self.selectTab(.context)
                 } else if reqTab == "metrics" {
                     self.selectTab(.metrics)
+                } else if reqTab == "history" {
+                    self.selectTab(.history)
                 }
             }
         }
+        if contextResetPending, let requestedAt = contextResetRequestedAt,
+           Date().timeIntervalSince(requestedAt) > 15 {
+            contextResetPending = false
+            contextResetStatus = "Awaiting agent; reset is still queued."
+        }
+        pollAsk()
         if debugVisible && activeTab == .context {
             refreshContextIndex(force: false)
         }

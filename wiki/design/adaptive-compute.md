@@ -2,7 +2,7 @@
 title: Adaptive compute
 type: design
 status: draft
-updated: 2026-11-29
+updated: 2026-12-02
 ---
 
 # Adaptive compute
@@ -12,6 +12,9 @@ This area is responsible for deciding how much compute and memory the agent may 
 The case being studied is a StreamingLLM agent that is already loaded at 9B or 14B when the user opens more programs. The four axes, and which action belongs to which, are in [Pressure response](pressure-response.md).
 
 ## What we know
+
+- **Runtime default changed at the user's explicit request (2026-12-02):** Adaptive enforcement is now off by default, leaving the agent at S0; recommendations are still sampled/displayed. `--adaptive-policy` or `scripts/run-adaptive.sh` enables the existing policy. The live default targets fast capture/commentary; this configuration does not establish non-interference, power or fan behavior. No loaded-model measurement was run for this change. See [Agent harness](agent-harness.md).
+
 
 - The agent should use spare compute and set its compute so that it does not interfere with the user's other processes. (user, 2026-11-26)
 - The user can ask it to be more powerful. (user, 2026-11-26)
@@ -101,6 +104,46 @@ The knobs differ in how fast they act and what they cost to reverse. Changing pa
 - Is a MILP intended for a single device, or only for placement across devices? See [Open questions](../project/open-questions.md).
 - Does the agent regulate itself with a tool, or does an external controller regulate it?
 - Does the budget cover the whole agent or only the LLM? See [Architecture](architecture.md).
+
+## The policy is visible and switchable from the HUD (user request, 2026-12-03)
+
+The user asked why `run-adaptive.sh` produced no notifications. Measured on the machine at the time,
+with no model loaded:
+
+```
+strategy=ECO_CRUISE   duty=0.20  reason=battery_eco
+strategy=PAUSE_WARM   duty=0.00  reason=gpu=100%
+strategy=PAUSE_WARM   duty=0.00  reason=holding(battery_eco)
+```
+
+This no-model policy probe explained the pauses, but did not check turn completion (see the later diagnosis below). `pmset` confirmed the Mac was on battery, which alone pins `ECO_CRUISE` at 20%
+duty, and a GPU spike moved it to `PAUSE_WARM` at **zero** duty, where hysteresis held it after GPU
+pressure returned to 0. At zero duty `work()` returns before taking any turn, so the agent is
+completely silent.
+
+**The defect was that this was invisible.** The early return logged nothing, so a policy-paused
+agent was indistinguishable from a crashed one or a broken notifier. `work()` now traces
+`policy_paused` with the strategy and reason, once per distinct reason rather than every tick.
+
+**The HUD gained a policy toggle.** It shows `Policy: ON`/`OFF`, and under it either
+`S1 · 20% duty`, or `PAUSED by S2 — no turns` in orange when duty is zero, plus the policy's own
+reason string. Clicking it writes `on`/`off` to `control/policy.request`, which the agent consumes
+between turns exactly as it already did for `reset-context.request`. Turning enforcement off also
+drops the running strategy straight back to `FULL_BURST`, so the agent does not stay stuck in the
+paused strategy it had backed off into. The strategy is still computed and reported either way, so
+the HUD keeps showing what the policy *would* do while it is not being obeyed.
+
+The HUD payload gained `strategy.paused`. Not changed: the thresholds themselves. Whether "on
+battery" should mean 20% duty for an assistant whose purpose is running on a laptop is a design
+question, still open, and deliberately not decided here.
+
+### Adaptive turns were canceled by their own pacing (2026-12-03)
+
+The user again reported no adaptive notifications (user, 2026-12-03). Read-only inspection of the existing `--adaptive-policy` process, `~/.tinyjarvis/hud_state.json` and `trace.jsonl` showed battery eco operation, repeated `stopped: new observations` events, and separate pressure-driven pauses/unloads. The trace also contained successful notifications: delivery was intermittent rather than entirely absent. This qualifies the earlier no-model diagnosis above; policy visibility alone does not address turn cancellation. No new model run was started.
+
+Source inspection found `_should_yield_to_inbox()` used a 15-second **wall-clock** limit for updates to the same window, including time deliberately spent sleeping at 20% duty or paused. It could therefore discard unfinished advice because of the resource policy's own delays. The adaptive same-window limit now counts time spent in model steps, excluding pacing sleeps and policy pauses. The work budget and turn token/step caps remain bounded; different-window freshness still uses wall time, and resource pauses, unloads, context resets and direct questions keep their existing behavior. This is a scheduling fix, not a notification-quality or cadence guarantee.
+
+Validation: `.venv/bin/python -m pytest -q tests/test_live_cadence.py tests/test_control_and_agent.py tests/test_feed_interrupt.py` passed (55 tests), including work-time accounting, bounded same-window ownership and urgent interruption cases. `git diff --check` passed. No real-model validation or agent restart was performed; the existing process needs restarting to use the change.
 
 ## Related
 

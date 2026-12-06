@@ -1,0 +1,67 @@
+\section{Long-Running Agents with StreamingLLM and RAG}
+\label{sec:streaming-rag}
+
+\subsection{Always-On Assistance as a Multi-Turn Streaming Problem}
+\label{sec:multi-turn-env}
+
+Unlike single-turn chat or short tool episodes, an always-on desktop assistant operates over an \emph{unbounded multi-turn stream}. Across hours and days, desktop observations (\texttt{[OBS]}), periodic background ticks (\texttt{[TICK]}), and user queries (\texttt{[ASK]}) accumulate to $100\text{K}$--$1\text{M}+$ tokens. Keeping the entire stream in a growing KV cache---a standard full-context ReAct~\citep{yao2023react} agent---breaks down on consumer laptops: KV memory grows linearly ($32$\,KiB/token in bf16 on \texttt{Qwen3.5-4B}), while decode latency and prefill attention transients climb until the assistant crowds out foreground applications.
+
+Crucially, always-on personal work obeys a strong \textbf{recency principle}. Immediate understanding---what the user is editing now, noticing a repeated error, or deciding whether to send a proactive card---depends overwhelmingly on the last few minutes, whereas older facts (a morning Slack message, a parameter from two hours ago, or daily counts) are needed sparsely on demand. \tinyjarvis{} separates \emph{bounded working context} from \emph{durable local memory} (Figure~\ref{fig:arch-streaming-rag}):
+
+\begin{itemize}
+  \item \textbf{Pre-Allocated StreamingLLM Ring-KV ($16\text{K}$ tokens):} The system prompt and tool schemas are pinned as permanent attention sinks ($\sim 1.2\text{K}$--$1.7\text{K}$ tokens), followed by a sliding window of the newest $\sim 14.8\text{K}$ tokens in a fixed-capacity 8-bit ring buffer with cache-relative RoPE~\citep{xiao2024streamingllm}. Memory and decode speed stay constant indefinitely. Internal background ticks execute inside a \texttt{mark()}/\texttt{rollback()} bracket so housekeeping never pollutes working context.
+  \item \textbf{Durable True History ($\hist$) and On-Demand Retrieval (RAG + RLM):} Before eviction, every observation is appended verbatim to a local memory folder (\texttt{log/YYYY-MM-DD/HH.md}) and indexed in SQLite WAL + FTS5 alongside editable notes (\texttt{now.md}, \texttt{journal/}, \texttt{topics/}, \texttt{sent/}). When older context is needed, the agent calls lightweight \textbf{Search/Memory tools} (\texttt{search}, \texttt{timeline}, \texttt{read}, \texttt{write}; $<1$\,ms BM25 lookup) for point recall and temporal updates, or a Seatbelt-sandboxed \textbf{Python REPL (RLM)}~\citep{zhang2026rlm} with \texttt{search()} and batched \texttt{subagent()} calls for exact log scanning, counting, and multi-hop synthesis.
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.90\textwidth]{figures/fig_arch_streaming_rag.png}
+  \caption{General multi-turn streaming environment of \tinyjarvis{}. Continuous observations enter a bounded $16\text{K}$ StreamingLLM Ring-KV window (capturing recency at flat $3.6$\,GB RAM and $41$\,tok/s) while persisting verbatim to local true history $\hist$. Fast RAG search handles point lookups; a sandboxed Python REPL (RLM) handles counting, aggregation, and multi-hop queries.}
+  \label{fig:arch-streaming-rag}
+\end{figure}
+
+\subsection{Long-Horizon Multi-Turn Benchmarks and Ablation vs.\ Full-Context ReAct}
+\label{sec:lh-benchmarks}
+
+As a controlled proxy for multi-day operation, we evaluate \tinyjarvis{} on three \textbf{causal long-horizon multi-turn benchmarks} where observations stream sequentially and queries may use only past events (\texttt{Qwen3.5-4B-MLX-4bit}, greedy decoding, Apple M5 32\,GB with $16$--$20$\,GiB desktop load, fresh process per cell, pacing excluded from timers, 12\,GiB process guard):
+(1)~\textbf{EMemBench-Crafter} ($n{=}200$ questions, 7 axes, 4 seeded 500-step episodes up to $94\text{K}$ tokens; KV rolled back per query) for episodic recall and aggregation;
+(2)~\textbf{ProAgentBench} ($n{=}200$ checkpoints, 100 pos./100 neg.\ over 5 participants' desktop streams up to $277\text{K}$ tokens) for proactive \emph{when-to-assist} timing; and
+(3)~\textbf{Vending-Bench} (local 30-day simulation, 3 seeds, 240-turn budget) for multi-turn tool-driven decision making (scored by final net worth).
+
+We compare a default \textbf{ReAct (full context)} baseline (growing stock \texttt{mlx\_lm} bf16 KV, no external memory) against four \tinyjarvis{} ablations isolating the pre-allocated Ring-KV, Search/Memory tools, and RLM Python REPL (Table~\ref{tab:lh-main}, Figure~\ref{fig:lh-paper-bars}; controlled sweeps to $128\text{K}$, per-axis breakdowns, in-run traces, and interim MT-Eval and MemoryAgentBench results appear in Appendix~\ref{app:longhorizon}).
+
+\begin{table}[t]
+\centering
+\caption{Long-horizon multi-turn ablation on \texttt{Qwen3.5-4B-MLX-4bit} (Apple M5, 32\,GB). All variants except the full-context ReAct baseline are \tinyjarvis{} ablations. Quality gives 95\% bootstrap CIs ($n{=}200$) for EMemBench/ProAgentBench and mean $\pm$ s.d.\ (3 seeds) for Vending-Bench; Peak RAM (\texttt{phys\_footprint}) and late decode speed (last 25\% of stream) are shown on ProAgentBench (up to $233\text{K}$ tok).}
+\label{tab:lh-main}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}Y r r r r r@{}}
+\toprule
+\textbf{Agent Configuration} & \textbf{EMem Acc.} & \textbf{ProAgent F1} & \textbf{Vending (\$)} & \textbf{Peak RAM} & \textbf{Late Decode} \\
+\midrule
+ReAct, full context (baseline) & 67.0 [60.7, 72.9] & 0.624 [0.469, 0.651] & \$506 $\pm$ 115 & 12.66\,GB$^\dagger$ & 15.3\,tok/s \\
+\tinyjarvis{} + Pre-allocated KV & 35.4 [28.9, 42.1] & \textbf{0.678} [0.594, 0.756] & \$655 $\pm$ 89 & 3.89\,GB & \textbf{41.0\,tok/s} \\
+\tinyjarvis{} + Pre-allocated KV + Search & 52.3 [45.4, 58.9] & 0.673 [0.593, 0.740] & \textbf{\$863} $\pm$ 209 & 3.67\,GB & 40.1\,tok/s \\
+\textbf{\tinyjarvis{} (+ KV + Search + REPL)} & 76.8 [71.1, 82.5] & 0.437 [0.333, 0.526] & \$839 $\pm$ 364 & \textbf{3.66\,GB} & 40.2\,tok/s \\
+\tinyjarvis{} w/o StreamingLLM (growing KV) & \textbf{78.1} [72.3, 83.6] & 0.539 [0.390, 0.573] & \$651 $\pm$ 347 & 12.77\,GB$^\dagger$ & 16.3\,tok/s \\
+\bottomrule
+\end{tabularx}
+\par\vspace{2pt}\footnotesize\raggedright
+$^\dagger$Stopped by the 12\,GiB process safety guard at $\sim 232\text{K}$ tokens of participant \texttt{p013} ($14.4$\,GB MLX transient); its last 25 checkpoints count as missed.
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.88\textwidth]{figures/fig23_longhorizon_quality_paper.png}
+  \caption{Feature ablation of \tinyjarvis{} vs.\ full-context ReAct across EMemBench-Crafter, ProAgentBench, and Vending-Bench (bars: point estimate; whiskers: 95\% bootstrap CI; dots: individual Vending seeds).}
+  \label{fig:lh-paper-bars}
+\end{figure}
+
+Four key takeaways emerge from Table~\ref{tab:lh-main}:
+\begin{enumerate}
+  \item \textbf{Pre-allocated Ring-KV bounds cost with negligible quality loss.} Every Ring-KV variant holds a flat $3.6$--$3.9$\,GB footprint ($313$\,MB cache) and $40$--$42$\,tok/s decode across all three benchmarks, whereas both growing-cache agents grow to $6.7$--$6.9$\,GB on EMemBench and trip the $12$\,GiB guard at $\sim 232\text{K}$ tokens on ProAgentBench ($15$--$16$\,tok/s). Removing StreamingLLM from \tinyjarvis{} changes EMemBench accuracy insignificantly ($+1.3$ pts, $p{=}0.71$) while doubling memory and taking $1.5\times$ longer.
+  \item \textbf{Search restores point lookups; the RLM REPL beats full context.} Bounding the window alone drops EMemBench to $35.4\%$ (Multi-Hop $4\%$). Adding Search/Memory tools restores point lookups (Single-Hop $19\to 78\%$, Spatial $27\to 71\%$; $+16.9$ pts) but still fails counting (Induction $7\%$). Adding the sandboxed Python REPL delivers $+24.5$ pts (Induction $7\to 71\%$), enabling \tinyjarvis{} to \emph{exceed} full-context ReAct by $+9.8$ points ($76.8\%$ vs.\ $67.0\%$, $p{=}0.016$; Single-Hop $97\%$ vs.\ $75\%$). On Vending-Bench, every Ring-KV variant beats ReAct on at least 2 of 3 seeds (+Search on all three, $\$863$ vs.\ $\$506$), though high 3-seed variance precludes ranking the top variants.
+  \item \textbf{ProAgentBench validates recency and a two-speed trigger.} Proactive timing depends on recent minutes: \tinyjarvis{} with Pre-allocated KV alone beats full-context ReAct by $+0.114$ F1 ($0.678$ vs.\ $0.624$, $p{=}0.009$; $0.667$ vs.\ $0.624$ on the 175 shared checkpoints). Running the REPL tool loop on every trigger check makes the 4B model over-abstain (``no'' on 146/200 checkpoints, F1 $0.437$), directly motivating a \emph{two-speed harness}: a tool-free trigger over the $16\text{K}$ window, invoking Search/REPL only after a positive trigger or user query.
+  \item \textbf{Bounding requires custom ring kernels.} In our controlled sweep to $128\text{K}$ tokens (Appendix~\ref{app:lh-sweep}), growing bf16 slows $3.0\times$ ($43.8\to 14.7$\,tok/s; $7.9$\,GB), growing q8 slows further ($9.8$\,tok/s), and Ring-KV on stock attention stalls at $12.8$\,tok/s due to per-step dequantization and re-RoPE. Only Ring-KV with custom kernels stays flat at $41.0$\,tok/s and $3.5$\,GB.
+\end{enumerate}

@@ -34,9 +34,10 @@ The wiki is organized around the design areas of the system, because that is how
 - [Inference runtime](design/inference-runtime.md): running quantized local models, and which models.
 - [Agent harness](design/agent-harness.md): the always-on loop around the model, its tools, pacing, and the KV cache file.
 - [Memory and retrieval](design/memory-and-retrieval.md): the memory folder and its layout and cap, search over it, and the sandbox.
-- [Activity sensing](design/activity-sensing.md): how the agent learns what the user is doing.
-- [User interaction](design/user-interaction.md): notifications, questions, and the user's controls.
+- [Activity sensing](design/activity-sensing.md): background capture, bounded observation queues, privacy, and how the agent learns what the user is doing.
+- [User interaction](design/user-interaction.md): notifications, questions, movable HUD panels, system/agent resource readouts with time-window history charts, and the user's controls.
 - [Evaluation](design/evaluation.md): benchmarks, baselines, and how we measure interference.
+- [Opening Night demo testbed](design/demo-testbed.md): local festival-production desktop for memory, writing, proactive help and synchronized usage tracking. Built and fast-paced 2026-12-03: 25 scenes at 3 s, four superseding storylines, two derivable conclusions, a resolved incident and distractors; reference scores 6/6.
 - [Distributed inference](design/distributed-inference.md): the stretch goal of using several personal devices.
 
 ### Concepts
@@ -48,9 +49,14 @@ The wiki is organized around the design areas of the system, because that is how
 
 - [TinyML project proposal](sources/tinyml-project-proposal.md): the course proposal this project started from.
 - [StreamingLLM reference implementation](sources/streaming-llm-repo.md): what the authors' code does for eviction and positions.
+- [Context Language Models](sources/context-language-models.md): model-managed editable context and implications for eviction without automatic note reinjection.
 - [Reading list](sources/reading-list.md): works the proposal cites that we have not read yet.
 
 ### Experiments
+
+- [4B quantization and policy profiling pilot](experiments/model-policy-precision.md): original4-bit model retained by user;9B deleted and8-bit trial canceled; blind4-bit baseline4/11 useful and stopped memory-guard profiling. Five-minute demo policy comparison protocol prepared, not run.
+
+- [Live notification usefulness audit](experiments/notification-quality.md): verbatim notifications and independent quality review; 0/14 and 0/11 useful in live samples, 1/9 on targeted replay, and an incomplete grounding trial stopped by the swap guard. Also records the measurement that 21 of 45 evidence refusals were a source-lookup bug rather than poor model quoting.
 
 - [Mac profiler sample](experiments/mac-profiler-sample.md): one quiet reading of the signals in `profiling/`, on this M4 Pro.
 - [StreamingLLM harness on Qwen3.5-4B](experiments/streaming-harness-qwen35-4b.md): first runs of the harness, the two loaders, and the chat TUI, with memory, speed, and position checks.
@@ -61,7 +67,7 @@ The wiki is organized around the design areas of the system, because that is how
 - [Cold-resume probe](experiments/cold-resume-probe.md): one run with the 4B loaded and an idle 512 MB helper: what came back from the compressor and how fast, what went to swap, and the policy replayed on the trace.
 - [Bottleneck probes](experiments/bottleneck-probes.md): short CPU and memory-copy loads with a guard that stops them, and which signals moved.
 - [Pressure axes](experiments/pressure-axes.md): sensors and immediate responses with no model loaded, against the case of a resident 9B or 14B.
-- [Environment sensing benchmarks](experiments/env-sensing-benchmarks.md): latency, Apple Vision OCR speed-vs-recall Pareto curve, dHash/token savings, RSS reclaim, and FTS5 retrieval on this M4 Pro.
+- [Environment sensing benchmarks](experiments/env-sensing-benchmarks.md): latency, Apple Vision OCR speed-vs-recall Pareto curve, dHash/token savings, RSS reclaim, and FTS5 retrieval on this M4 Pro; plus why the streamed updates were slow (blocking 10-25 s captures on the loop thread) and the 44 ms tick / 1.01 s cadence measured after capture moved to its own thread (`experiments/env/latency_probe.py`); plus a model throughput profile showing prefill at 704 tok/s (~78% of the M4 Pro's ceiling), the ring cache costing 2%, no kernel-compile or tokenisation cost, and the 618 -> 156 token tick prompt that saved 1233 ms/turn; and two guarded 180 s `--full-blast` runs taking generations per notification from 2.4 to 1.26 by not regenerating a closing line that restates what was just sent. Section 7 pushes for a 6-10 s notification cadence on the real app: delivery is 1:1 to the HUD, a locked screen (no OCR, so no `evidence` can pass) explained the refusal storm, and cadence turns out to track screen novelty rather than model speed.
 - [Comprehensive adaptive LLM study on M4 Pro](experiments/m4-pro-adaptive-llm-study.md): real loaded Qwen3.5-4B StreamingLLM study with zero-root hardware telemetry (die temp, fan RPM, Watts, GPU P-states), multi-axis foreground contention, live mitigations, thermal boundary, and closed-loop controller vs. static baseline (6 plots in `experiments/study/figures/`).
 - [Custom Metal kernel profiling & prototyping (Phases 1 & 2)](experiments/metal-kernels-phase1-2.md): low-RAM single-layer hotspot profile plus three verified custom Metal kernels (`ring_sdpa` BF16/Q8/Q4, `fused_gdn` 1.71×, `fused_mlp` 1.19×) for Qwen3.5-4B-MLX-4bit on M4 Pro.
 - [Standalone Zero-Allocation Native Swift+Metal Runner & 3-Way A/B (Phase 3)](experiments/metal-kernels-phase3.md): full 32-layer `MacMetalLLM` runner (`core/runtime/native_metal/`) achieving 32/32 exact token parity, `12.7×` lower dirty footprint (`251.7 MiB` via clean `mmap` + Q8 ring KV + FP16 GDN), `0.000 ms` eviction (vs `13.97 ms` MLX stall), `11.2×` faster cold load (`104.8 ms`), and `76.8` / `68.1 tok/s` decode (`<1.9 ms` yield-4 preemption).
@@ -71,6 +77,7 @@ The wiki is organized around the design areas of the system, because that is how
 - [Jarvis demo notes](experiments/cu-demo-notes.md): every note the agent wrote in the final 10-cycle demo run (verbatim), with the reviewer's verdicts and known weaknesses.
 - [Long-horizon ablation vs full-context ReAct](experiments/longhorizon-ablation.md): paper analysis on the M5. 5 conditions (full-context ReAct baseline, +Ring-KV, +Memory, TinyJarvis, TinyJarvis without Ring-KV) on EMemBench, ProAgentBench and Vending-Bench, with paired-bootstrap statistics, plus a fair memory/decode profile (in-run and a controlled 6-config context sweep to 132K).
 - [External multi-turn benchmarks](experiments/longhorizon-ext-benchmarks.md): OOLONG-synth, MT-Eval recollection (with desktop activity between turns) and MemoryAgentBench, streamed into TinyJarvis in increments under the same 5 conditions. **Paused, TODO:** OOLONG ×5 and 3 DetectiveQA cells.
+- [Fan silence with the 4B loaded on an already-loaded Mac](experiments/fan-silence-under-load.md): a 5-minute `--with-llm` run on a memory-pressured M4 Pro on battery — fan stayed at 0 RPM, die peaked at 42.3 °C, no swap-out; and the S1<->S3 compressor oscillation that pinned the context at 3212 of 16384 tokens.
 
 ### Report
 

@@ -1033,6 +1033,7 @@ def build_replay_agent(
         budget=budget,
         kv_mode=kv_mode,
         sampler=sampler,
+        chatty=False,  # preserve selective benchmark behavior despite live UI defaults
         think_interval_s=think_interval_s,
         notify_interval_s=notify_interval_s,
         kv_save_interval_s=999_999.0,

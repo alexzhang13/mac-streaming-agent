@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from typing import Literal
 
 import mlx.core as mx
@@ -712,14 +713,16 @@ class StreamingLLM:
         if sampler is not None and speculative and sampling is None:
             raise ValueError("speculative=True with a custom sampler needs `sampling` (temp/top_p/top_k)")
         self.sampling = dict(sampling) if sampling is not None else {"temp": 0.7, "top_p": 0.8, "top_k": 20}
-        self.sampler = sampler or make_sampler(**self.sampling)
         # Speculative decoding (speculative.py) is lossless, so it is on by default wherever it is exact: a ring
         # cache and a sampler whose distribution we know (built from `sampling`). None = that automatic choice;
         # a custom `sampler` without `sampling` turns it off silently unless speculative=True was asked for.
+        self._speculative_requested = speculative
+        self._spec = None
+        self.speculative = False  # the sampler setter reads this; the real value is set just below
+        self.sampler = sampler or make_sampler(**self.sampling)
         if speculative is None:
             speculative = sampler is None or sampling is not None
         self.speculative = bool(speculative) and use_ring
-        self._spec = None
         self.draft_model = draft_model  # optional small same-tokenizer model for speculation on free text
         self._draft = None
         self.pace = None  # called with the token count after every model step; it can sleep, or raise to stop
@@ -840,11 +843,32 @@ class StreamingLLM:
             pace, self.pace = self.pace, None
             try:
                 done = len(self.tokens) - fed
-                rem_emb = input_embeddings[:, done:, :] if input_embeddings is not None else None
-                self._feed(tokens[done:], input_embeddings=rem_emb)
+                # `pace` runs after a chunk is committed, including the final chunk.
+                # In that case there is nothing left to finish; `_feed([])` has no logits.
+                if done < len(tokens):
+                    rem_emb = input_embeddings[:, done:, :] if input_embeddings is not None else None
+                    self._feed(tokens[done:], input_embeddings=rem_emb)
             finally:
                 self.pace = pace
             raise
+
+    @property
+    def sampler(self):
+        """The callable that draws the next token. See the setter for what replacing it means."""
+        return self._sampler
+
+    @sampler.setter
+    def sampler(self, fn) -> None:
+        # Speculation never calls this: it verifies draft tokens against the distribution named by
+        # `sampling`, which is what makes it lossless. Replacing the sampler after construction
+        # therefore changes what is generated while speculation is on, and the reply stops being
+        # the one this sampler would have drawn -- silently, which is the worst way to be wrong.
+        # So a replacement turns speculation off, unless the caller asked for it by name.
+        replacing = getattr(self, "_sampler", None) is not None
+        self._sampler = fn
+        if replacing and self._speculative_requested is not True:
+            self.speculative = False
+            self._spec = None
 
     def respond(self, max_tokens: int = 1024):
         """Yield the assistant's reply to what has been fed, as it is generated."""
@@ -919,12 +943,23 @@ class StreamingLLM:
         mx.save_safetensors(partial, arrays, metadata=meta)
         os.replace(partial, path)
 
-    def restore(self, path, tag: str = "") -> str:
-        """Continue from a saved stream. Returns "restored", "replayed" or "fresh".
+    def restore(self, path, tag: str = "", max_age_s: float | None = None) -> str:
+        """Continue from a saved stream. Returns "restored", "replayed", "stale" or "fresh".
 
         The cache is reused when the model, sink, and key-rotation convention match. If
         only the sink changed (or format differs), the saved window is replayed behind the sink.
+
+        `max_age_s` refuses a cache older than that many seconds, returning "stale". An old
+        window is worse than no window: the model answers about what the user was doing in an
+        earlier session. Observed 2026-12-03, where a 15 800-token cache from a run 40 minutes
+        earlier had the agent asking about a web page the user had long since closed.
         """
+        if max_age_s is not None:
+            try:
+                if time.time() - os.path.getmtime(path) > max_age_s:
+                    return "stale"
+            except OSError:
+                return "fresh"
         try:
             arrays, meta = mx.load(str(path), return_metadata=True)
             tokens, pending, saved_keep = json.loads(meta["tokens"]), json.loads(meta["pending"]), int(meta["sink"])
@@ -1051,7 +1086,14 @@ class StreamingLLM:
         return max(0, before - self.context)
 
     def _feed(self, tokens, input_embeddings=None):
-        """Run tokens (and optional pre-spliced embeddings) through the model."""
+        """Run tokens (and optional pre-spliced embeddings) through the model.
+
+        None when there was nothing to run: `logits` only exists once a chunk has gone through.
+        An empty feed is reachable -- `feed` finishes a stopped turn by running whatever is left
+        over, and `pace` raises *after* the chunk is committed, so a stop on the last chunk leaves
+        nothing to finish -- and it used to raise UnboundLocalError out of the agent loop.
+        """
+        logits = None
         for i in range(0, len(tokens), SinkCache.block):
             chunk = tokens[i : i + SinkCache.block]
             chunk_emb = input_embeddings[:, i : i + SinkCache.block, :] if input_embeddings is not None else None
@@ -1073,7 +1115,7 @@ class StreamingLLM:
             self.fed += len(chunk)
             if self.pace:
                 self.pace(len(chunk))
-        return logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+        return None if logits is None else logits - mx.logsumexp(logits, axis=-1, keepdims=True)
 
     def _embed_tokens(self, tokens: list[int]) -> mx.array:
         for attr_chain in (

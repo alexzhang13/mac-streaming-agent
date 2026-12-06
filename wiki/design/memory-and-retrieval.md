@@ -2,7 +2,7 @@
 title: Memory and retrieval
 type: design
 status: draft
-updated: 2026-11-29
+updated: 2026-12-02
 ---
 
 # Memory and retrieval
@@ -24,6 +24,14 @@ This area is responsible for everything the agent knows outside its fixed Stream
 - **`sessions`:** Coalesces contiguous ticks on the same `context_key` (gaps \(\le 45\text{ s}\)) into work intervals with dwell duration, so deduplicated ticks still produce accurate chronological timelines without bloating the observations table.
 - **`observation_embeddings`:** Pre-provisioned table `(obs_id, model_name, dim, vector_blob, created_at)` ready for local dense vector embeddings alongside BM25.
 - **`MacEnvironment.rlm_tools()`:** Exposes read-only Python helpers (`search_history`, `get_recent`, `get_timeline`, `get_observation`, `get_app_summary`, `db_stats`) ready to inject into the RLM sandboxed Python REPL.
+
+### Memory controls and tool access checked 2026-12-02
+
+Source inspection of `core/agent/tools.py` and `core/agent/loop.py` confirms the running LLM agent is wired to `search` over the memory index, `read` for files/directory listings, and `write` for its own notes. With the Python tool enabled, the sandbox also exposes `search()` and `timeline()`. The agent prompt explicitly instructs retrieval for remembered facts and questions that need it. Availability does not guarantee the model chooses the right retrieval on every turn.
+
+At the initial 2026-12-02 inspection there was no reset control. Later that day, the user requested and we implemented a **Reset Context** button in the Context tab: it clears working model context and the saved resume KV file, while retaining durable notes, logs and indexes. It does not erase the memory folder or observation-history database. File previews remain read-only. A full persistent-memory wipe is still a separate, unimplemented operation. See [User interaction](user-interaction.md) for request/acknowledgement behavior. No real reset was performed during implementation.
+
+Saved notes and history are no longer automatically inserted into background prompts (user request, implemented 2026-12-02). `read`/`search` remain available for relevant retrieval; no saved files were deleted. See [Agent harness](agent-harness.md).
 
 ### The memory folder
 

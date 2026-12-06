@@ -109,7 +109,7 @@ def make(tiny_llm, tmp_path):
         screen, policy = Screen(), Policy()
         memory = MemoryFolder(tmp_path / "memory")
         env = AgentEnvironment(screen=screen, policy=policy, memory=memory, persist_history=False)
-        options = dict(debug=True, with_llm=True, llm=tiny_llm, model_repo="test/tiny", sensor_interval_s=0.005) | options
+        options = dict(debug=True, with_llm=True, llm=tiny_llm, model_repo="test/tiny", sensor_interval_s=0.005, enforce_policy=True, chatty=False) | options
         agent = Scripted(env, hud_state_path=tmp_path / "state" / "hud_state.json", **options)
         agent.script, policy.agent = deque(script), agent
         made.append((agent, env))
@@ -176,7 +176,7 @@ def test_an_observation_reaches_the_log_and_the_model_which_keeps_notes_and_noti
     assert agent.history().count("[OBS ") == agent.history().count("<|im_start|>") == 2
 
 
-def test_a_background_turn_opens_with_the_notes_and_its_closing_line_goes_in_the_journal(make):
+def test_a_background_turn_omits_saved_notes_and_its_closing_line_goes_in_the_journal(make):
     now = [1_800_000_000.0]
     agent, screen, _ = make([
         call("write", path="now.md", text="Ordering the Results section of the Q3 report.")
@@ -194,21 +194,32 @@ def test_a_background_turn_opens_with_the_notes_and_its_closing_line_goes_in_the
     agent.work()
     first = next(e for e in agent.events if e["kind"] == "tick")
     assert first["prompt"].startswith(f"[TICK {day} {hhmm}] The last 1 [OBS] message is new.\n")
-    assert "now.md:\n(empty)" in first["prompt"] and "last lines:\n(nothing yet)" in first["prompt"]
-    assert "Topic notes: q3_report.md\n" in first["prompt"] and "sent today:\n(none)" in first["prompt"]
-    assert "{" not in first["prompt"] and "End with one line for the journal" in first["prompt"]
+    assert "Your notes as they stand" not in first["prompt"]
+    assert "q3_report.md" not in first["prompt"]
+    assert "`read` and `search`" in first["prompt"]
+    assert "{" not in first["prompt"]
+    # The instruction block itself lives in the system prompt now, fed once into the sink, because
+    # re-feeding its ~472 tokens every turn was 58% of a turn's cost. The tick names the mode.
+    assert "Follow **MODE new** from the system prompt" in first["prompt"]
+    assert "End with one line for the journal" in agent.system_prompt()
+    assert "End with one line for the journal" not in first["prompt"]
     journal = agent.memory.root / "journal" / f"{day}.md"
     assert journal.read_text() == f"- {hhmm} Started the Results section of the Q3 report.\n"  # the first line it closed with
     assert agent.events[-1] == agent.events[-1] | {"kind": "journal", "line": "Started the Results section of the Q3 report."}
 
-    # The next turn is told what the last one left, because the last one is no longer in view.
+    # Persistent memory survives but is not injected into the next turn.
     screen.show("Q3 Report", "Results\nBy weather.")
     agent.tick()
     agent.work()
     second = [e for e in agent.events if e["kind"] == "tick"][-1]["prompt"]
-    assert "now.md:\nOrdering the Results section of the Q3 report." in second
-    assert f"last lines:\n- {hhmm} Started the Results section of the Q3 report." in second
-    assert f"sent today:\n- {hhmm} Order: Lead with the biggest effect." in second
+    assert "Ordering the Results section of the Q3 report." not in second  # a saved note
+    assert "Started the Results section of the Q3 report." not in second  # its own journal line
+    # What it already sent is the one piece of history that does come back, so it does not say the
+    # same thing twice; it is listed under its own header and labelled as history, not as the screen.
+    # (Decided 2026-12-02 when the commentary prompts were rewritten; this test predates that.)
+    assert "Already sent (advance the reasoning or choose a different point):" in second
+    assert "Order: Lead with the biggest effect." in second
+    assert agent.memory.read("now.md") == "Ordering the Results section of the Q3 report."
     assert "tick" not in agent.history().lower() and "Ordering" not in agent.history()
 
     # A journal file is only ever added to, whatever mode the model asks for, and IDLE adds nothing.
@@ -430,7 +441,10 @@ def test_a_screen_that_stops_changing_gets_one_turn_on_the_agents_own_clock(make
     agent.work()
     prompt = [e for e in agent.events if e["kind"] == "tick"][-1]["prompt"]
     assert "Nothing on the screen has changed for 4 min" in prompt and "Still showing: FakeNotion: Q3 Report.\n" in prompt
-    assert "The user has stopped." in prompt and "sent today:\n- " in prompt and "Order: Lead with the biggest effect." in prompt
+    assert "Follow **MODE stalled** from the system prompt" in prompt
+    assert "The user has stopped." in agent.system_prompt()  # moved to the sink, not dropped
+    assert "Already sent (advance the reasoning or choose a different point):\n- " in prompt
+    assert "Order: Lead with the biggest effect." in prompt
 
     now[0] += 900.0
     agent.tick()
@@ -490,3 +504,32 @@ def test_without_a_model_the_environment_still_fills_the_folder(make):
     agent.work()
     assert "DeltaNet" in next((agent.memory.root / "log").rglob("*.md")).read_text()
     assert not agent._model_loaded and agent.query("anything?").startswith("(no model")
+
+
+def test_a_question_dropped_in_the_ask_folder_is_answered_there(make, tmp_path):
+    """The protocol the HUD's ask box uses, and `python -m core.agent --ask` with it.
+
+    The asker writes `<id>.partial` and renames it to `<id>.question` so the agent never reads a
+    half-written file; the agent answers into `<id>.answer` the same way. A question jumps ahead
+    of background work, which is why the HUD can get an answer while the agent is mid-commentary.
+    """
+    agent, screen, _ = make(["Jarvis is watching FakeNotion."])
+    state = agent.state_dir
+    ask = state / "ask"
+    ask.mkdir(parents=True, exist_ok=True)
+    (ask / "abc123.partial").write_text("what am I working on?", encoding="utf-8")
+    (ask / "abc123.partial").rename(ask / "abc123.question")
+
+    agent.tick()  # picks the question up off disk
+    agent.work()  # loads the model
+    agent.work()  # answers it
+
+    answer = ask / "abc123.answer"
+    assert answer.is_file(), sorted(p.name for p in ask.iterdir())
+    assert answer.read_text(encoding="utf-8") == "Jarvis is watching FakeNotion."
+    assert not (ask / "abc123.question").exists()  # taken, not left to be answered twice
+    assert agent.answers["abc123"] == "Jarvis is watching FakeNotion."
+
+    # The HUD is told where to put one.
+    snap = agent.tick()
+    assert agent.build_hud_payload(snap)["ask_dir"] == str(state / "ask")
