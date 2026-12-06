@@ -372,3 +372,113 @@ def test_fused_ring_fa_v4_edge_cases_and_outlier_safety(kv_mode):
 
 
 
+
+
+def test_replacing_the_sampler_turns_speculation_off_so_the_reply_is_the_one_it_draws(tiny_llm):
+    """Speculation verifies drafts against `sampling`, never against `self.sampler`.
+
+    So a sampler installed after construction would have been ignored while speculation stayed
+    on, and the reply would quietly stop being the one that sampler draws. It broke the scripted
+    agent tests by splicing draft tokens into their replies ("Q3" -> "pr3"). Replacing the
+    sampler now turns speculation off unless it was asked for by name.
+    """
+    from core.harness.streaming import StreamingLLM
+
+    model, tokenizer = tiny_llm
+    llm = StreamingLLM(model, tokenizer, "You are a test.", budget=1024)
+    assert llm.speculative  # on by default: no custom sampler, so the distribution is known
+
+    queue = []
+
+    def scripted(logprobs):
+        return mx.array([queue.pop(0)])
+
+    llm.sampler = scripted
+    assert not llm.speculative and llm._spec is None
+
+    end = next(iter(tokenizer.eos_token_ids))
+    queue[:] = tokenizer.encode("Lead with the biggest effect.", add_special_tokens=False) + [end]
+    llm.feed("[OBS 1] Results")
+    assert "".join(llm.respond(max_tokens=64)) == "Lead with the biggest effect."
+    assert not queue  # every token came from the script, none from a draft
+
+    # Asked for by name, it is the caller's business and stays on.
+    explicit = StreamingLLM(model, tokenizer, "You are a test.", budget=1024,
+                            speculative=True, sampling={"temp": 0.0, "top_p": 0.0, "top_k": 0})
+    explicit.sampler = scripted
+    assert explicit.speculative
+
+
+def test_a_stop_on_the_last_chunk_finishes_the_turn_instead_of_crashing(tiny_llm):
+    """`pace` commits the chunk before it runs, so a stop on the final one leaves nothing to feed.
+
+    `feed` finishes a stopped turn by running the leftover tokens; when the stop landed on the last
+    chunk the leftover is empty, the chunk loop never runs, and `_feed` used to return an unbound
+    `logits` -- UnboundLocalError escaping `feed` and killing the agent loop. With a 1 s screen poll
+    most background turns are stopped by new observations, so this was reached often.
+    """
+    from core.harness.streaming import StreamingLLM
+
+    model, tokenizer = tiny_llm
+    llm = StreamingLLM(model, tokenizer, "You are a test.", budget=1024, sampler=greedy)
+
+    class Stop(BaseException):
+        pass
+
+    # Stop after the chunk that carries the final token, which is what the agent's pacing does.
+    total = len(llm._encode(llm.user_open + "a screenful of text" + llm.user_close))
+    seen = 0
+
+    def pace(n):
+        nonlocal seen
+        seen += n
+        if seen >= total:
+            raise Stop("new observations")
+
+    llm.pace = pace
+    before = llm.context
+    with pytest.raises(Stop):  # the stop still reaches the caller; it is not swallowed
+        llm.feed("a screenful of text")
+    assert llm.context > before  # and the turn was left well formed, with its tokens committed
+
+    # An empty feed is now answerable rather than fatal, from any caller.
+    llm.pace = None
+    assert llm._feed([]) is None
+
+
+def test_restore_refuses_a_stale_window(tmp_path):
+    """An old KV makes the agent answer about an earlier session, so it is discarded.
+
+    Observed 2026-12-03: a 15 800-token cache from a run 40 minutes earlier had the agent
+    notifying about a web page the user had long since closed.
+    """
+    import os
+    import time as _time
+
+    from core.harness.streaming import StreamingLLM
+
+    path = tmp_path / "kv.safetensors"
+    path.write_bytes(b"not a real cache")
+    old = _time.time() - 3600
+    os.utime(path, (old, old))
+
+    stream = StreamingLLM.__new__(StreamingLLM)
+    assert StreamingLLM.restore(stream, path, tag="m", max_age_s=900) == "stale"
+
+
+def test_restore_without_a_max_age_still_reads_the_file(tmp_path):
+    """The age check is opt-in: callers that do not pass one keep the old behaviour."""
+    from core.harness.streaming import StreamingLLM
+
+    path = tmp_path / "kv.safetensors"
+    path.write_bytes(b"not a real cache")
+    stream = StreamingLLM.__new__(StreamingLLM)
+    # Unreadable as a cache, so "fresh" -- but it got past the age gate to find that out.
+    assert StreamingLLM.restore(stream, path, tag="m") == "fresh"
+
+
+def test_restore_of_a_missing_file_is_fresh_not_stale(tmp_path):
+    from core.harness.streaming import StreamingLLM
+
+    stream = StreamingLLM.__new__(StreamingLLM)
+    assert StreamingLLM.restore(stream, tmp_path / "nope.safetensors", tag="m", max_age_s=900) == "fresh"

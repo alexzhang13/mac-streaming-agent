@@ -1,6 +1,6 @@
 \documentclass[10pt]{article}
 
-\usepackage[margin=1in]{geometry}
+\usepackage[margin=0.66in]{geometry}
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage{lmodern}
@@ -15,11 +15,18 @@
 \usepackage{float}
 \usepackage{caption}
 \usepackage{listings}
+\usepackage{titlesec}
 \usepackage[numbers,sort&compress]{natbib}
 \usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
 
-\captionsetup{font=small,labelfont=bf}
-\setlist{nosep,leftmargin=1.5em}
+\captionsetup{font=small,labelfont=bf,skip=2.5pt}
+\setlist{nosep,leftmargin=1.3em}
+\setlength{\textfloatsep}{6.5pt plus 2pt minus 2pt}
+\setlength{\intextsep}{6pt plus 2pt minus 2pt}
+\titlespacing*{\section}{0pt}{7.5pt plus 2pt minus 1pt}{3pt plus 1pt}
+\titlespacing*{\subsection}{0pt}{5.5pt plus 1pt minus 1pt}{2pt plus 1pt}
+\titlespacing*{\paragraph}{0pt}{3pt plus 1pt}{0.55em}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
 
 \lstset{
   basicstyle=\ttfamily\footnotesize,
@@ -34,30 +41,27 @@
 \newcommand{\tinyjarvis}{\textsc{TinyJarvis}}
 \newcommand{\hist}{\mathcal{H}}
 
-\title{\textbf{\tinyjarvis: Designing Long-Running, Private, Adaptive Background Agents on Consumer Apple Silicon}}
+\title{\vspace{-1.2em}\textbf{\tinyjarvis: Designing Long-Running, Private, Adaptive Background Agents on Consumer Apple Silicon}\vspace{-0.4em}}
 
 \author{
   Alex Zhang \quad Nuri Hong \quad Kendall Nakai \quad Zhening Li \quad Kevin Zhang \\
   Massachusetts Institute of Technology
 }
 
-\date{Working Draft --- November 29, 2026}
+\date{\vspace{-0.4em}Working Draft --- December 6, 2026\vspace{-0.8em}}
 
 \begin{document}
 
 \maketitle
 
 \begin{abstract}
-We present the system design and empirical foundations of \tinyjarvis{}, an always-on, fully local background assistant for consumer Apple Silicon MacBooks. \tinyjarvis{} combines bounded-memory infinite-context inference via StreamingLLM with Recursive Language Model (RLM) retrieval over a locally indexed true history $\hist$, running continuously from the macOS menu bar with zero cloud APIs and no outbound web search. Unlike server-grade deployments that treat the accelerator as dedicated hardware, a consumer MacBook shares unified memory, DRAM bandwidth, GPU execution, and a tight thermal envelope with the user's foreground applications. Through zero-root hardware telemetry (\texttt{IOHID}, \texttt{AppleSMC}, \texttt{IOReport}) and controlled multi-axis contention experiments using a real 4-bit quantized StreamingLLM (\texttt{Qwen3.5-4B-MLX-4bit}) on an Apple M4 Pro (24\,GB), we identify the core systems constraints governing adaptive background agents: unified memory bandwidth contention is the dominant foreground slowdown ($+26.8\%$ mean, $+43.6\%$ p99); macOS thread QoS (\texttt{QOS\_CLASS\_BACKGROUND}) fails to throttle MLX Metal GPU decode; GPU DVFS induces a non-monotonic energy frontier where $10\%$ duty pacing cuts GPU power by $97\%$ and requires DVFS-aware contention detection; \texttt{mx.clear\_cache()} reclaims $1.61$\,GB in $28.9$\,ms without context loss while larger 9B--14B models necessitate fast unload; and standard OS thermal/pressure indicators remain silent even at $80.7^\circ\text{C}$ and $3{,}554$\,RPM. Guided by these findings, our DVFS-aware closed-loop adaptive controller restores foreground GPU latency to solo speed, cuts UI p99 tail latency by $17.3\%$, lowers peak die temperature by $6.63^\circ\text{C}$, and reduces total system energy by $34.4\%$ relative to an unthrottled baseline, while reacting in $8.6$--$29.5$\,ms. Finally, we detail and benchmark a lightweight, privacy-gated local screen observation environment (Swift \texttt{MacObserver} + Python \texttt{core/env/}) using perceptual dHash gating, calibrated native-Retina Apple Vision OCR, extensible app scrapers, and SQLite FTS5 indexing that reduces OCR invocations by $89.3\%$ and StreamingLLM observation tokens by $90.3\%$.
+\noindent Always-on personal assistants that continuously observe a user's desktop, maintain notes, and offer timely help face a fundamental systems--agent tension on consumer laptops: cloud APIs compromise privacy for continuous screen observation, whereas local models must run indefinitely inside unified memory shared with foreground apps. We present \tinyjarvis{}, a fully local, adaptive background agent for Apple Silicon MacBooks built around two co-designed principles. First, we formulate always-on assistance as a \emph{bounded-memory multi-turn streaming} problem: because immediate intent and proactive timing depend overwhelmingly on recent activity while older facts are needed sparsely, \tinyjarvis{} pairs a fixed-capacity $16\text{K}$-token StreamingLLM Ring-KV window with verbatim local persistence ($\hist$) and on-demand RAG and sandboxed Python REPL (RLM) tools. Across three causal long-horizon benchmarks (EMemBench-Crafter, ProAgentBench, Vending-Bench) on \texttt{Qwen3.5-4B-MLX-4bit}, \tinyjarvis{} holds a flat $3.6$--$3.9$\,GB footprint and $40$--$42$\,tok/s decode where full-context ReAct balloons to $12.7$\,GB ($14.4$\,GB transient), decays to $15$\,tok/s, and hits safety stops---while beating ReAct by $+9.8$ points on episodic QA ($76.8\%$ vs.\ $67.0\%$, $p{=}0.016$) via REPL log scans and outperforming it on proactive timing ($0.678$ vs.\ $0.624$ F1, $p{=}0.009$) with a tool-free bounded trigger. Second, we manage harness usage on spare laptop compute: a privacy-gated Swift+Python desktop environment cuts Apple Vision OCR calls by $89.3\%$ and observation tokens by $90.3\%$; zero-root Apple \texttt{IOKit}, \texttt{AppleSMC}, and \texttt{IOReport} telemetry drives a five-strategy DVFS-aware adaptive policy (\texttt{S0}--\texttt{S4}) that restores foreground GPU speed, cuts UI p99 latency by $17.3\%$ and system energy by $34.4\%$ under load, and keeps fans at $0$\,RPM on battery; and custom Metal and Apple M5 NAX kernels exploiting the known fixed KV size eliminate eviction stalls, cut transient spikes $13.8\times$, speed chunk prefill up to $9.7\times$ per attention layer, and shrink native dirty RAM to $251.7$\,MiB ($16.9\times$ below Ollama).
 \end{abstract}
 
 \input{sections/01_intro}
 \input{sections/02_related_work}
-\input{sections/03_design}
-\input{sections/04_experiments}
-\input{sections/04b_longhorizon_ablation}
-\input{sections/04c_ext_benchmarks}
-\input{sections/05_discussion}
+\input{sections/03_streaming_rag}
+\input{sections/04_laptop_harness}
 \input{sections/06_conclusion}
 
 \bibliographystyle{plainnat}
@@ -66,5 +70,6 @@ We present the system design and empirical foundations of \tinyjarvis{}, an alwa
 \clearpage
 \appendix
 \input{sections/07_appendix}
+\input{sections/04c_ext_benchmarks}
 
 \end{document}

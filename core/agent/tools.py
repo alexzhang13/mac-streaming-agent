@@ -60,11 +60,12 @@ TOOLS = [
     ),
     _tool(
         "notify",
-        "Show brief HUD notification (use rarely).",
+        "Show a useful, source-grounded HUD notification.",
         ["title", "body"],
         title="Short title.",
         body="1-2 standalone sentences.",
         search_hint="Optional user web search.",
+        evidence="Exact 20+ character passage from Focus evidence supporting the consequence or decision. Required for live current-screen advice.",
         quote="Exact words copied from a `search` result under log/. Required when telling the user something found in memory.",
     ),
 ]
@@ -176,8 +177,13 @@ class Toolbox:
         deleted = self.folder.trim()
         return out + (f"\n[memory folder was full; deleted {len(deleted)} old files]" if deleted else "")
 
-    def _notify(self, title: str, body: str, search_hint: str = "", quote: str = "") -> str:
+    def _notify(self, title: str = "", body: str = "", search_hint: str = "", quote: str = "", evidence: str = "") -> str:
+        if not body.strip():
+            return 'Not sent: body is required. Retry notify(title="specific title", body="useful detail").'
+        title = title.strip() or body.strip().splitlines()[0][:64]
         quoted = {"quote": quote.strip()} if quote.strip() else {}
+        if evidence.strip():
+            quoted["evidence"] = evidence.strip()
         return self.notify(title.strip(), body.strip(), search_hint.strip() or None, **quoted)
 
     def _view_image(self, path: str) -> str:

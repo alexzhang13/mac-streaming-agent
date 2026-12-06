@@ -296,3 +296,34 @@ def test_live_native_mac_observer_snapshot():
         assert snap["elapsed_ms"] < 500
         assert snap["process_rss_bytes"] < 60_000_000  # < 60 MB before Vision models load
         assert isinstance(snap["windows"], list)
+
+
+def test_background_rotation_is_bounded_private_and_does_not_read_wrong_ax_window(monkeypatch):
+    from dataclasses import replace
+    from core.env.schema import Permissions
+    from unittest.mock import Mock
+    front = _win(wid=1, title="Grant deadline Friday")
+    other = replace(_win(wid=2, title="Travel budget $400"), is_frontmost=False)
+    denied = replace(_win(wid=3, app="1Password", title="Vault"), is_frontmost=False)
+    observer = Mock()
+    observer.snapshot.return_value = dict(timestamp=1000, idle_seconds=1, process_rss_bytes=0,
+                                         frontmost=front, windows=[front, denied, other])
+    observer.permissions.return_value = Permissions(screen_recording=True, accessibility=True)
+    observer.ax_extract.return_value = {"available": True, "text_blocks": ["foreground " * 30]}
+    observer.ocr_window.return_value = {"text": "Budget airfare estimate absent", "recognition_level": "fast"}
+    now = [100.0]
+    monkeypatch.setattr("core.env.environment.time.monotonic", lambda: now[0])
+    env = MacEnvironment(observer=observer, persist=False)
+    assert env.observe().window_id == 1
+    observer.ax_extract.reset_mock()
+    now[0] += 10
+    obs = env.observe()
+    assert obs.window_id == 2
+    assert obs.structured["capture_role"] == "background"
+    observer.ax_extract.assert_not_called()  # AX helper only supports app's focused window
+    assert [c.args[0] for c in observer.ocr_window.call_args_list] == [2]
+    assert "capture_role=background" in format_for_stream(obs)
+    assert env.observe().window_id == 1  # no extra capture next poll
+    env.set_budget(CaptureBudget.preset("minimal"))
+    now[0] += 100
+    assert env.observe().window_id == 1  # constrained budgets never explore

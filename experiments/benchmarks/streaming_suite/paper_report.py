@@ -2,7 +2,7 @@
 
 Reads results/streaming_suite/paper/{main,pilot}/<bench>/<condition>/ and paper/context_sweep/, writes
   <out>/tables.md, <out>/tables.tex, <out>/stats.json
-  wiki/report/figures/fig23..fig26 (with --figdir)
+  wiki/report/figures/fig23..fig26 (with --figdir), plus paper-format fig23/25/26 as *_paper.png/.pdf (paper_figs.py)
 
 Usage:
   uv run --with matplotlib python -m experiments.benchmarks.streaming_suite.paper_report --phase main
@@ -1185,6 +1185,9 @@ def main() -> None:
         fig_memory_time(runs, fd / "fig25_inrun_memory_decode.png")
         if sweep:
             fig_sweep(sweep, fd / "fig26_context_sweep.png")
+        from experiments.benchmarks.streaming_suite import paper_figs
+
+        paper_figs.write_all(runs, stats, sweep, fd)  # fig23/25/26 again, in paper format (*_paper.png/.pdf)
         print(f"figures -> {fd}")
 
 

@@ -1,11 +1,11 @@
 \section{External Long-Horizon Benchmarks and Component Ablation}
 \label{sec:ext}
 
-Section~\ref{sec:longhorizon} used three streaming benchmarks built for this project. This section repeats the five-condition ablation (Table~\ref{tab:lh-conditions}) on four external benchmarks. Each is streamed into the agent in increments through the normal screen path, and the whole campaign is logged with machine telemetry.
+Section~\ref{sec:lh-benchmarks} used three streaming benchmarks built for this project. This section repeats the five-condition ablation (Table~\ref{tab:lh-main}) on four external benchmarks. Each is streamed into the agent in increments through the normal screen path, and the whole campaign is logged with machine telemetry.
 
 \subsection{Setup}
 
-Same machine and model as Section~\ref{sec:longhorizon} (Apple M5, 32\,GB, \texttt{Qwen3.5-4B-MLX-4bit}, greedy decoding, one fresh process per cell, guards at 12\,GiB per process and 28.5\,GiB per host). DetectiveQA, OOLONG and $\tau^2$ ran on macOS 27.2.1.
+Same machine and model as Section~\ref{sec:lh-benchmarks} (Apple M5, 32\,GB, \texttt{Qwen3.5-4B-MLX-4bit}, greedy decoding, one fresh process per cell, guards at 12\,GiB per process and 28.5\,GiB per host). DetectiveQA, OOLONG and $\tau^2$ ran on macOS 27.2.1.
 \begin{itemize}[leftmargin=*,itemsep=1pt]
   \item \textbf{OOLONG-synth}: 84 aggregation questions over 32K and 64K windows from 7 datasets. Items are streamed as observations with labels hidden, and scored with the official partial-credit scorer.
   \item \textbf{MT-Eval} (recollection \texttt{cls}, \texttt{global-inst}): 380 scored turns. Between turns, 3{,}000 tokens of real desktop activity are streamed, so the turn-1 instruction leaves a 16K window after about turn 5.

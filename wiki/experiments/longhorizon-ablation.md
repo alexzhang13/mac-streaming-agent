@@ -2,7 +2,7 @@
 title: Long-horizon ablation vs full-context ReAct (paper analysis)
 type: experiment
 status: draft
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # Long-horizon ablation vs full-context ReAct (paper analysis)
@@ -155,6 +155,40 @@ Every Ring-KV cell had a footprint of 3.6–3.9 GB and decoded at 40–42 tok/s.
 ## Unverified
 
 - Absolute scores are not comparable to the M4 Pro streaming-suite table in [evaluation](../design/evaluation.md). `core/env/` is missing from this checkout, so the `[OBS]` formatter is a replay-only stand-in (`experiments/benchmarks/streaming_suite/_env_compat.py`) that is not byte-identical to the original. All conditions here use the same stand-in.
+
+## Artifact availability checked 2026-12-02
+
+Figures 23–26 are present under `wiki/report/figures/`; figure 23 includes Vending-Bench alongside EMemBench and ProAgentBench. Their local modification timestamps are 2026-12-02 10:19:28, which does not establish when they were generated. The documented raw-results directory `experiments/benchmarks/results/streaming_suite/paper/` is absent from this checkout, so freshness against raw runs cannot be verified here. These figures describe the previously recorded benchmark matrix; no rerun after today's note-reinjection change was performed in this session. (filesystem/source inspection, 2026-12-02)
+
+## Paper-format figures (2026-12-02)
+
+Asked for by the user (2026-12-02): copies of figures 23, 25 and 26 that look like plain matplotlib plots (white background, boxed axes, a standard framed legend, no cards or feature chips), with the sub-header "Qwen3.5-4B (4-bit MLX) on Apple M5". Code: `experiments/benchmarks/streaming_suite/paper_figs.py`, called from `paper_report.py`'s `main()`, which now also writes `fig23_longhorizon_quality_paper`, `fig25_inrun_memory_decode_paper` and `fig26_context_sweep_paper` as `.png` and `.pdf`. The original figures and the LaTeX section are unchanged.
+
+**Condition names in these figures (user, 2026-12-02).** Every condition except the baseline is TinyJarvis with a different feature set; "Ring" is TinyJarvis's pre-allocated KV cache.
+
+| Condition id | Old figure name | Paper-format name |
+|---|---|---|
+| `react_unbounded` | Baseline | ReAct, full context (baseline) |
+| `kv_only` | +Ring | TinyJarvis + Pre-allocated KV |
+| `no_repl` | +Ring +Mem | TinyJarvis + Pre-allocated KV + Search tools |
+| `full` | TinyJarvis | TinyJarvis + Pre-allocated KV + Search tools + REPL |
+| `full_unbounded` | TinyJarvis −Ring | TinyJarvis + Search tools + REPL, w/o StreamingLLM |
+
+In fig26 the sweep configurations are named the same way: "Stock mlx-lm: growing KV" (bf16, 8-bit), "TinyJarvis: pre-allocated 16K KV" (8-bit default, bf16, 4-bit), and "Pre-allocated 16K KV, 8-bit, w/o our attention kernels".
+
+**Decode-line endpoints in the paper-format fig25 (user, 2026-12-02).** Decode speed is a median per bin of fed tokens (2,048 wide, 8,192 for runs past 150K) and the original figure draws each median at its bin centre, so a decode line started half a bin after the footprint line and stopped short of it. The paper-format figure draws the first and last bin at the run's first and last fed token whenever the gap is under two bins; the values are unchanged. A longer gap is left as measured: on the EMemBench episode the decode lines start near 42–45K.
+
+**Why EMemBench decode starts late and ProAgentBench does not (code inspection, 2026-12-02).** In these replays the model only generates inside `probe_without_polluting`; the agent's own turns are off (`think_interval_s=1e9`), so the stream between probes is prefill only and has no decode timing.
+- **EMemBench** asks questions at two points per episode: step `min(250, steps // 2)` and the last step (`build_emembench_crafter_benchmark` in `emem_crafter.py`; the local `qa_200.jsonl` has 11 questions at step 250 and 39 at the end for seed 23). Step 250 of 500 is about 42K fed tokens, which is where the decode lines begin. The decode "curve" in fig25 is therefore two clusters of readings (around step 250 and at the end) joined by a line; nothing was measured in between.
+- **ProAgentBench** asks at checkpoints spread over the whole session (locally, p013 has 107 checkpoints from event 43 to event 1397 with at most 75 events between two), so decode readings exist from near the start to the end.
+- The token axis keeps advancing during question probes although the KV state is rolled back afterwards: `StreamingLLM.fed` is not decremented by `rollback`. That is why tool-using conditions extend further right at each question cluster.
+- Not checked against the M5's raw timing rows, which are not on this machine. The local benchmark data is dated 2026-11-29, a day before the regenerated data the matrix used; the two-point question schedule comes from the generator code, which is the same.
+
+**Status of the files.** The raw results are not on the M4 Pro where this was done, so:
+
+- `wiki/report/figures/fig23_longhorizon_quality_paper.{png,pdf}` is drawn from the numbers recorded in the Quality table and the per-seed Vending line above (rounded as recorded there), not from the raw files.
+- Figures 25 and 26 in paper format are **not** in `wiki/report/figures/` yet. Previews exist in `experiments/benchmarks/figures/paper_preview/` (gitignored). Their curves were traced from the pixels of the existing PNGs (`trace.py`, `preview.py` in that folder), so they are approximate and are for judging the styling only. The traced 128K values agree with the sweep table above (footprint 7.76 / 5.94 / 3.45 GiB, decode 14.7 / 9.8 / 41.0 tok/s), and curve starts hidden under other lines are estimated.
+- To produce the real files, run the report command above on the M5, where `experiments/benchmarks/results/streaming_suite/paper/` exists. `paper_figs.py` reads the raw results there through the same extraction as the original figures. That path has only been exercised here with the traced data repacked into the raw schema.
 
 ## Related
 

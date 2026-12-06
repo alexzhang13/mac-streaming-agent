@@ -649,6 +649,490 @@ GPU returned by the eval session (its matrix finished). Steps, all measured on t
 - Wrote interim Results for MT-Eval (all 5 conditions) and MAB (3-competency macro AR/CR/TTL, with paired bootstrap) into `experiments/longhorizon-ext-benchmarks.md`. OOLONG and 3 DetectiveQA cells are still TODO.
 - Fixed `paper_report._load_ext`: the DetectiveQA merge had been inserted into `_load` (the main-paper loader), where it did nothing.
 
+## [2026-12-02] explore | fan behaviour under load, and the S1<->S3 context starvation
+
+- Added [fan-silence-under-load](experiments/fan-silence-under-load.md): 5-minute `--with-llm` run on the M4 Pro while already memory-pressured and on battery. Fan 0 RPM across all 148 samples, die 34.5->42.3 C, swap-out 0 MB/s, agent RSS 3.0-3.6 GB. Answers the user's question (user, 2026-12-02): the agent does not spin the fan.
+- Recorded a finding on the same run: the compressor bouncing across the 250 MB/s `S3` threshold re-applies `shrink_kv_to=2048` on every re-entry, pinning the window at `sink+2048 = 3212` tokens (45 of 148 samples, 14 `trimmed` events in 5 min) out of a 16384 budget. The agent then repeated a stale `now.md` note it could not displace. Four candidate fixes listed, none chosen.
+- No design page claims were contradicted; this sharpens the known stale-note issue in [agent-live-run](experiments/agent-live-run.md) with a measured mechanism.
+
+
+## [2026-12-02] explore | Agent usage and movable HUD panels
+
+Updated [User interaction](design/user-interaction.md) with the requested agent resource readout, full-tab click targets, header drag grips and position preservation. Clarified that the Context badge counts saved files, while live KV tokens are bounded separately. Documented CPU/footprint/cache counter scope and the absence of per-process watts; monitoring overhead was not measured. Added a deterministic HUD payload regression check without loading a model (`.venv/bin/pytest -q tests/test_hud_usage.py`: 1 passed). Debug and release Swift builds passed with one compiler job; the release binary is in the normal launcher path. Live UI clicking/dragging was not exercised, and the running agent/HUD were not restarted.
+
+## [2026-12-02] explore | Verify memory read tools and reset controls
+
+Updated [Memory and retrieval](design/memory-and-retrieval.md) after checking tool definitions, runtime wiring, prompt, HUD and CLI: memory search/read/write are present; timeline is exposed through enabled Python; there is no HUD reset button or CLI reset option. Recorded the state a complete reset would need to cover. No memory was deleted.
+
+## [2026-12-02] explore | corrected the staleness mechanism; `--full-blast`; `core/env` was not in git
+
+- **Correction** to [fan-silence-under-load](experiments/fan-silence-under-load.md), after the user
+  asked why staleness is possible at all when the agent always feeds new observations (user,
+  2026-12-02). The first write-up blamed KV eviction. The dominant cause is the prompt:
+  `_tick_prompt` re-reads `now.md` and the last 3 journal lines from disk and injects them verbatim
+  into *every* turn, while new observations are referenced only by count and left in the ring.
+  Three reinforcing copies of the note against one or two fresh observations. Trimming is a
+  secondary aggravator, not the cause. Two prompt-level fixes added to the candidate list.
+- Added `--full-blast` as a second name for `--ignore-policy`, with a docstring that says what it
+  does (pin `S0`, StreamingLLM unchanged). Fixed a real gap behind it: `AgentEnvironment.step`
+  applied the *policy's* strategy to the screen-sensing `CaptureBudget` even when the caller had
+  pinned `S0`, so the agent ran at full speed on `minimal` OCR. `step()` now takes
+  `strategy_override`. The HUD payload gained `enforced` and `running`, and `duty_cycle` /
+  `capture_profile` now describe the running strategy rather than the recommendation.
+- **`core/env/` (20 files) and `experiments/env/` were never in git**: the stock Python
+  `.gitignore` rules `env/` and `ENV/` are unanchored and matched them at any depth. Anchored those
+  five virtualenv rules to the repo root. The screen-sensing subsystem is still uncommitted —
+  flagged to the user, not committed here.
+
+
+## [2026-12-02] explore | Trace stale notes and delayed observation ingestion
+
+Updated [Agent harness](design/agent-harness.md) with source-verified capture cadence, FIFO ingestion between turns, background interval semantics, pacing and prompt ordering. Corrected [fan-silence-under-load](experiments/fan-silence-under-load.md): raw background output is rolled back rather than retained in KV; derived notes/journal/sent summaries can still reinforce stale claims. The prompt feedback explanation remains a hypothesis, not an isolated causal measurement. Proposed bounded latest-state injection and freshness ages; no runtime/policy changes or model run performed.
+
+## [2026-12-02] explore | root cause of the stale observation: animated window titles defeated dedup
+
+- **Second correction** to [fan-silence-under-load](experiments/fan-silence-under-load.md). The user
+  pushed back twice -- new evidence *is* reaching the most recent tokens, and old context *is* being
+  trimmed (user, 2026-12-02). Both objections were right and both of my earlier diagnoses were wrong.
+- The log shows **35 mentions of `ARM.patch` across 23 observations**: the text really was on screen
+  repeatedly, in terminal scrollback. The agent reported faithfully. `core/env/dedup.py` required
+  exact window-title equality before suppressing a redundant observation, and Claude Code animates a
+  spinner glyph in the iTerm title. 15 of 20 emitted observations were one window alternating between
+  two titles that differ only by `U+25D0`/`U+25D1`, so dedup never fired and the same screen was
+  re-ingested indefinitely. KV trimming was irrelevant: the sensor re-inserted what the ring evicted.
+- **Fixed**: added `stable_title()` to `core/env/dedup.py`, stripping animated leading decoration
+  (spinners, dots, `(3)` badges); both the `text_similar` and `dhash_unchanged` gates now compare
+  stable titles. `tests/test_dedup_spinner.py` added with the verbatim titles from the run -- it
+  fails 2/5 on the old code and passes 5/5 on the new. 25-second live re-run: 3 observations emitted
+  where the old build emitted roughly one per poll.
+- Still open: the `_tick_prompt` recency asymmetry (notes verbatim, observations by count), and that
+  `fast` Vision OCR misreads (`transformer |` -> `transformerl`) are written into durable notes with
+  no validation.
+
+
+## [2026-12-02] ingest | CLM and willingness to evict stale notes
+
+Added [Context Language Models](sources/context-language-models.md), indexed it, and updated [Agent harness](design/agent-harness.md) with the user's preference against automatic note reinjection. Distinguished external memory from editable live context and recorded cache/recurrent-state considerations. Recommendation only; no runtime changes or model run.
+
+## [2026-12-02] decide | Stop automatically reinserting old memory into background prompts
+
+Implemented the user's approved eviction-first change: `_tick_prompt` no longer reads/injects current notes, journal tails, topic filenames or notification summaries. Updated system/new/stalled prompts to prioritize recent observations and retrieve historical memory only when relevant; removed instructions that assumed a journal tail or notification list was present. Saved memory, retrieval tools, ring eviction, background rollback and notification guards remain intact. Updated the existing scripted-turn assertions and added no-model checks for both tick types plus successful read/search afterward. Updated [Agent harness](design/agent-harness.md), [Memory and retrieval](design/memory-and-retrieval.md), and the [CLM source](sources/context-language-models.md). No model was loaded or running process restarted.
+
+Validation for this change: `.venv/bin/pytest -q tests/test_background_prompt.py tests/test_hud_usage.py` — 3 passed; `git diff --check` passed. The model-backed scripted-turn test was updated but not run, respecting the restriction on model loading.
+
+## [2026-12-02] explore | Locate main and Vending benchmark graphs
+
+Checked figures 23–26 and documented their local availability in [Long-horizon ablation](experiments/longhorizon-ablation.md). Figure 23 includes Vending results. Raw paper results are absent locally, so graph freshness cannot be checked against source runs. No benchmark was rerun.
+
+## [2026-12-02] explore | Paper-format copies of fig23, fig25, fig26
+
+Requested by the user. New module `experiments/benchmarks/streaming_suite/paper_figs.py` (called from `paper_report.py`) draws figures 23, 25 and 26 as plain matplotlib plots with a standard legend and the sub-header "Qwen3.5-4B (4-bit MLX) on Apple M5", written as `*_paper.png/.pdf`. Conditions are renamed per the user: every non-baseline condition is TinyJarvis ("+ Pre-allocated KV", "+ Search tools", "+ REPL", and "w/o StreamingLLM" for the growing-cache ablation); the mapping is in [Long-horizon ablation](experiments/longhorizon-ablation.md). Data unchanged; original figures and the LaTeX section untouched. The raw results are absent on this M4 Pro, so only `fig23_longhorizon_quality_paper` was added to `report/figures/` (from the numbers recorded on the experiment page). Figures 25 and 26 exist only as previews traced from the old PNGs in the gitignored `experiments/benchmarks/figures/paper_preview/`, and still have to be regenerated from raw results on the M5.
+
+## [2026-12-02] explore | Paper-format fig25: decode lines start and end with the footprint lines
+
+Requested by the user. `paper_figs.inrun_series` now draws the first and last decode bin at the run's first and last fed token (when within two bins) instead of at the bin centre; bin medians are unchanged, and the original fig25 is untouched. EMemBench decode lines still start near 42–45K. Noted in [Long-horizon ablation](experiments/longhorizon-ablation.md). Checked only on the traced preview data.
+
+## [2026-12-02] explore | Distinguish full-blast runtime from policy recommendations
+
+Verified the full-blast launcher and default saved HUD snapshot: policy enforcement off, S0 running, duty 1.0, balanced capture, despite an S4 recommendation. Fixed the HUD to show the running strategy and label recommendations separately when policy is off. Added payload assertions for S4 recommended/S0 running; test and release Swift build passed. Updated [User interaction](design/user-interaction.md). No agent launched or restarted.
+
+## [2026-12-02] explore | Why fig25's EMemBench decode lines start at ~42K
+
+Asked by the user. From the benchmark code: the model only generates inside question probes, EMemBench asks at two points per episode (step 250 and the last step) while ProAgentBench asks at checkpoints across the whole session, and `StreamingLLM.fed` keeps counting through rolled-back probes. So the EMemBench decode line in fig25 is two clusters of readings joined by a line. Recorded in [Long-horizon ablation](experiments/longhorizon-ablation.md), replacing the earlier unverified guess. Not checked against the M5's raw timing rows.
+
+## [2026-12-02] decide | Add Reset Context control to the Context tab
+
+Implemented the user's requested button, atomic UUID request/acknowledgement, safe between-turn reset with background interruption, persisted KV removal and fresh full-text reseeding. Saved notes/history/indexes remain intact. Updated [User interaction](design/user-interaction.md), [Memory and retrieval](design/memory-and-retrieval.md) and [Agent harness](design/agent-harness.md), superseding the earlier absence-of-reset finding. `.venv/bin/pytest -q tests/test_context_reset.py tests/test_background_prompt.py tests/test_hud_usage.py`: 8 passed without loading a model. Release HUD build and `git diff --check` passed. Live UI clicking/reset was not exercised; no agent or HUD process was restarted.
+
+## [2026-12-02] explore | Paper-format fig23 made wide, legend on the right
+
+Requested by the user, to match the layout they adapted for a results slide. `fig23_longhorizon_quality_paper.{png,pdf}` is now 10.8 × 3.1 in with the three panels in a row and a single-column legend to their right (`_figure_wide` in `paper_figs.py`). Same numbers as before; fig25 and fig26 keep the legend on top.
+
+## [2026-12-02] decide | Close TinyJarvis panels and prevent duplicate HUDs
+
+Added a debug-header ×, menu bar `Close All Panels` (Cmd+W), suppression of automatic reopen after an explicit close, and an OS-held singleton lock per state file. Kept notification dismiss and HUD quit controls. At the user's request, closed the two identified legacy HUD instances; a subsequent process inventory showed no TinyJarvisHUD processes. Python agents were not terminated. Release Swift build and `git diff --check` passed. Updated [User interaction](design/user-interaction.md). Adjacent observation for later investigation: an agent launched with `--duration 90` was still present after ten minutes; no runtime change made for that finding.
+
+## [2026-12-02] decide | Fast streaming and five-second live commentary by default
+
+At the user's explicit request, set runtime/CLI defaults to S0 without adaptive enforcement, live commentary on, 1 s balanced capture, no added think delay, and a 5 s best-effort notification target. Added source-labelled captured-screen updates from sensor ticks when generated commentary is late, including unchanged screens. Model commentary can arrive sooner; direct questions suppress fallback. Background work yields to waiting observations after 2 s, rolls back safely, then coalesces live backlogs to the newest full screen while retaining logs. Added a normal `scripts/run.sh`; adaptive launcher now explicitly opts in. Duration is checked at pacing boundaries to avoid indefinitely paused finite runs. Updated README and design pages; prior 60/300 s and interim 20/90 s defaults are superseded. No model loaded or agent started/restarted. Twenty no-model tests passed; CLI help, shell syntax and diff checks passed. Background tool execution also rechecks pending observations before acting, and the replay benchmark factory explicitly keeps selective mode to avoid silently changing its notification behavior. Blocking capture/model/tool calls still prevent a hard wall-clock guarantee; no live latency/power measurement claimed.
+
+## [2026-12-02] explore | the agent was freezing on an unbounded observer read
+
+- The user reported the agent "barely sending notifications" and wanted a much higher cadence
+  (user, 2026-12-02). Interval tuning did not explain it: of ~5 `notify` tool calls in 40 minutes
+  only ONE was refused by the rate floor, so the floor and the content gates were not the limiter.
+- Root cause, found by sampling the stalled process: `MacObserverClient._call` in
+  `core/env/observer.py` did an unbounded `readline()` on the Swift daemon from the agent's single
+  main thread. `sample` showed the main thread parked in `_textiowrapper_readline -> read` at 0% CPU
+  while `hud_state.json` went 24 s+ stale and tick/notify counts stayed flat for over two minutes.
+  The daemon goes through ScreenCaptureKit, Vision OCR and the accessibility APIs, any of which can
+  stall; when it did, the entire agent loop stopped with nothing in the log to say why.
+- **Fixed**: the daemon's stdout is now drained by a reader thread into a queue and `_call` waits
+  with an 8 s deadline (`REPLY_TIMEOUT_S`). On timeout the daemon is recycled, a `MacObserverError`
+  is raised, and replies belonging to the dead daemon are drained so the next one is not confused.
+  A `timeouts` counter records how often this happened.
+- Cadence raised: `think_interval_s` 60 -> 20, `notify_interval_s` 300 -> 90, `stall_s` 180 -> 90,
+  and the `rich`/`balanced` capture polls 2.0/3.0 -> 1.0/1.5 s. The `low_power` and `minimal` polls
+  are deliberately unchanged, since those are the backoff profiles and speeding them up would work
+  against the no-interference constraint. **Experiments recorded before today used the old values.**
+- Added `--chatty` commentary mode (a notification per turn about what is on screen, capped turns,
+  same-notification guard dropped at that cadence) alongside the user's `_maybe_live_notification`,
+  which gives a model-independent floor. Measured after the fix: one notification every ~7 s.
+- The HUD menu bar icon was a static `sparkles` set once at launch and never updated, so it could
+  not show adaptation at all. It now tracks the running strategy, with a live readout in the menu.
+- Second correction to the dedup fix: the first version enumerated circle spinners and missed the
+  Braille ones Claude Code actually cycles. Replaced with a structural rule (short run of non-word
+  characters followed by whitespace), with the observed prefixes pinned in `tests/test_dedup_spinner.py`.
+
+## [2026-12-02] explore | commentary mode rewritten from narration to advice
+
+- The user rejected the first commentary mode: "it just says what's on my screen... useless to
+  just state what it sees" (user, 2026-12-02). Correct -- `tick_chatty.md` as first written told
+  the model to report what it saw, which is exactly what `tick_new.md` had always forbidden
+  ("Never send one that only says what is on the screen"). Chasing a 5 s cadence target traded
+  away the only thing that made a notification worth an interruption.
+- Rewritten as five decision branches, all requiring the agent to know something the user does
+  not: stuck on a repeating error (say the fix, not the situation), hunting something seen before
+  (`search` the log, quote it), repeating work a topic note already covers, or about to hit a
+  problem. Branch 5 is "send nothing", and the prompt says silence is the right answer most of
+  the time.
+- To support tracking rather than single-frame narration, `_tick_prompt` now passes `{recent}`:
+  a timeline of the last 8 observations with their age. This is live evidence, unlike the saved
+  notes removed earlier for causing staleness, and `tick.md` labels both explicitly. `{sent}` is
+  back for the same reason, bounded to 3 and labelled as history.
+- `_maybe_live_notification` is off unless `TINYJARVIS_LIVE_NARRATION=1`. With no model it can
+  only restate the screen, which is the behaviour the user rejected.
+- **Measured after the change**: the model now returns IDLE and sends nothing on a screen it has
+  no text for -- the correct answer, not a regression.
+- **Blocking everything above**: screen capture is being refused by macOS. `test_vision` reports
+  `capture_failed: The user declined TCCs for application, window, display capture`, every
+  observation reads `chars=0 via=window_title ocr_ms=0.0`, and the daemon's
+  `CGPreflightScreenCaptureAccess` reports `screen_recording=True` while the capture itself is
+  denied. Accessibility is `False` as well. OCR worked earlier in the same session
+  (`chars=1184, via=...vision_ocr:fast`), so the grant went stale mid-session. Until it is
+  re-granted the agent has only window titles and cannot give content-based advice.
+
+
+## [2026-12-02] explore | Distinguish normal OCR cost from polling stalls
+
+Updated [Environment sensing benchmarks](experiments/env-sensing-benchmarks.md) with a source-checked interpretation: warm balanced capture/OCR ~132 ms in the original no-model run, versus the current 1 s configured poll; synchronous observer timeout and capture-backoff paths can be far more disruptive. Recorded current AX gating, 8/10 s reply bounds and 120 s capture backoff. No current-runtime attribution or new measurement claimed.
+
+## [2026-12-02] decide | Implement the full asynchronous capture path
+
+Added a single-owner capture worker, bounded eight-result queue, continuous independent production, source timestamps and nonblocking batch consumption. Implemented generation-based reset/budget/window invalidation, unchanged-frame coalescing, native cancellation and startup-race handling, per-daemon response queues, worker-owned SQLite creation/cleanup and bounded shutdown. Capture begins before model loading; no model operations move off the model thread. Kept injected replay synchronous. Added HUD duration/age/queue/drop/error readouts and error recovery clearing. Native SQLite history preserves eligible captured observations; dropped deliveries do not reach folder RAG logs, a documented overflow limitation. Updated Activity sensing, Agent harness, User interaction, sensing benchmark interpretation, index and README. Tests used fake blocked/native screens and small local SQLite files; no model or real OCR run, agent restart, or runtime performance claim. Release HUD build and diff checks passed. Existing lightweight fixtures were refreshed for concurrently added sensing diagnostics/timeline and opt-in narration.
+
+## [2026-12-02] explore | why the streamed information was slow, measured
+
+- The user reported that streamed information was arriving slowly. The cause is in the recorded
+  trace, not in the pacing settings: `ocr_window` timed out seven times at 10–25 s in the
+  13:50–14:06 run, and because capture ran on the agent's only thread each timeout cost the whole
+  loop its deadline. Event gaps cluster at **27–34 s** and the periodic updates report "Last screen
+  change 28s ago" against a 5 s target. Two failures then open a 120 s breaker, after which every
+  observation is title-only (`chars=0`), so the model had nothing to advise on either.
+- Two further contributors, both outside the current default path: with the policy enforced the
+  strategy oscillated **S1 ↔ S3 74 times**, and over the 222-minute trace the model was unloaded for
+  **10,013 s (75%)**. When the model did get a turn with text, it was not the slow part:
+  `tick` → first `notify` was **1.5–3.2 s**.
+- Measured today with no model (`experiments/env/latency_probe.py`, new): `snapshot` 1.3 ms,
+  `ocr_window` fast 121.1 ms (1,435 chars), **`tick()` median 44.3 ms, max 58.4 ms**, observation gap
+  **median 1.01 s, max 4.04 s** against a 1.0 s poll, capture worker `dropped=0 discarded=0
+  capture_failures=0`, first observation 2.9 s after process start. `AsyncScreenCapture` takes
+  capture off the loop, so a hung daemon now costs a late frame rather than the agent.
+- TCC screen capture, denied at the end of the previous session, was granted again during this one.
+  Two orphaned `MacObserver --daemon` processes (reparented to launchd, ~17% CPU each, ~18 min CPU
+  between them) were found and killed; daemon lifetime on agent exit is worth a look.
+- **Not measured:** end-to-end screen-change-to-notification with the 4B loaded. That needs a
+  `--with-llm` run and the user's agreement; the 1.5–3.2 s model figure is read off the old trace.
+- Recorded in [Environment sensing benchmarks](experiments/env-sensing-benchmarks.md) §4, which
+  supersedes the source-inspection interpretation above it, and in
+  [Agent harness](design/agent-harness.md).
+
+## [2026-12-02] decide | a replaced sampler turns speculative decoding off
+
+Speculation verifies drafts against the distribution named by `sampling` and never calls
+`self.sampler`, so a sampler assigned *after* construction was silently ignored while speculation
+stayed on, and the reply stopped being the one that sampler draws. `StreamingLLM.sampler` is now a
+property whose setter turns speculation off unless `speculative=True` was asked for by name; the
+constructor already refused the equivalent unsafe combination. Found through the tests: draft tokens
+were being spliced into the agent's scripted replies (`Q3` → `pr3`, `notify` → `skinotify`), failing
+**8 of 15** `tests/test_agent.py` cases and hiding the agent-loop coverage. Verified by A/B: with the
+setter's effect disabled 8 fail, with it 15 pass. `tests/test_streaming.py` now pins the invariant.
+The production path was never affected (`core/agent/loop.py` passes `sampler=None`). Two assertions
+in `tests/test_agent.py` that still expected the pre-2026-12-02 tick wording were updated to the
+current prompts, including the deliberate re-inclusion of the "already sent today" list. Full suite
+excluding `test_vision.py`: **151 passed, 20 skipped** (skips are M5-only NAX kernels; this is an M4
+Pro). No model was loaded and no agent was started.
+
+Validation: `.venv/bin/pytest -q tests/test_async_capture.py tests/test_observer_resilience.py tests/test_context_reset.py tests/test_live_cadence.py tests/test_background_prompt.py tests/test_hud_usage.py tests/test_env.py -k "not live_native"` — 42 passed, 1 intentionally deselected live-native check. Release HUD build passed with one compiler job.
+
+## [2026-12-02] explore | end-to-end update latency with the 4B, and where it now goes
+
+Guarded live run, agreed to by the user on an already-swapping Mac
+(`experiments/env/guarded_live_run.py`, new: starts the agent with `--with-llm --debug --duration
+180` in a scratch state dir and kills it if agent RSS, free swap or `memory_pressure` crosses a
+limit). Qwen3.5-4B-MLX-4bit, policy off, chatty on, vision off, cold start.
+
+- **observation → notification median 6.69 s** (min 4.74, max 18.71); `tick` → first model output
+  median 5.34 s; `sensing_failed` **0**. Against the 27–34 s event gaps of the broken run that
+  prompted this, roughly 4–5× better, and still above the 5 s target.
+- **72% of turns are thrown away.** 18 of 25 ticks ended `stopped: new observations` and only 9 of
+  25 (36%) produced a notification or journal line: the model needs ~5.3 s to first output while the
+  poll is 1 s and background work yields after 2 s. Most of the remaining latency is restarted
+  turns, not a slow step. Recorded as an open choice, not changed.
+- Observation gap medians mislead: 14 of 35 observations were `dhash_skip` on an unchanged browser
+  game, so the largest gap (36.5 s) is the screen, not the loop. Between observations that had text
+  the gap was 4.17 s median.
+- **Memory held.** Peak agent RSS 0.79 GiB, free swap flat at 1,051 MB, system free 32–49%, guard
+  never tripped. Two earlier attempts were stopped and are worth keeping: guarding on `Pages free`
+  killed a run during `import transformers` with the system reporting 42% free (macOS drives that
+  counter to near zero by design; the guard now reads `memory_pressure`), and a warm start restoring
+  a 217 MB KV drove free swap to 27 MB and was stopped correctly. Cold start safe, warm restore not.
+- Recorded in [Environment sensing benchmarks](experiments/env-sensing-benchmarks.md) §4 and
+  [Agent harness](design/agent-harness.md), replacing the "not measured" caveats added earlier today.
+
+## [2026-12-02] explore | chatty mode sends the same advice several times
+
+Measured on the live run above: **8 notifications in 3 minutes, 5 of them (62%) would have been
+refused as repeats** by the guard that chatty mode bypasses — "Puffer Party Slide" three times
+inside one minute with near-identical bodies, "Next Step" three times. `_notify_tool` skips both
+guards in chatty mode (`[] if self.chatty else self._sent_today()`, and the rate floor
+`0.0 if self.chatty`). That was a deliberate trade when chatty mode was narration and the goal was a
+5 s cadence; after the 2026-12-02 rewrite from narration to advice it works against the repetition
+the user objected to. Not changed, because the unthrottled live default was the user's explicit
+request and the fix is a choice between keeping the guard in chatty mode, keeping it with a horizon
+shorter than a whole day, or leaving it to the prompt. Recorded in
+[User interaction](design/user-interaction.md).
+
+## [2026-12-02] explore | Fix empty-tail recovery after a freshness interruption
+
+Traced the user's `_Stop("new observations")` → `UnboundLocalError: logits` crash to `StreamingLLM.feed` calling `_feed([])` after the final chunk had already committed. Guarded recovery so only a nonempty tail is processed, preserving the original interruption and pacing callback. Added model-free boundary/tail regressions in `tests/test_feed_interrupt.py`. Targeted feed/live-cadence/reset tests: 22 passed; MLX import needed unsandboxed Metal access, but no model was loaded. Updated [Agent harness](design/agent-harness.md); no runtime restarted.
+
+## [2026-12-02] decide | four fixes on the slow-streaming thread
+
+Asked for by the user after a crash traceback from a live run ("fix all these issues").
+
+1. **The agent died on a stop at the last chunk.** `StreamingLLM.feed` finishes a stopped turn by
+   running the leftover tokens, but `_feed` commits each chunk *before* calling `pace`, so a stop on
+   the final chunk left an empty leftover: the chunk loop never ran and `_feed` returned an unbound
+   `logits`. The `UnboundLocalError` escaped `feed` and killed the process from `run()`. Reached
+   constantly, not rarely, because the pacing stop fires on most background turns. `_feed` now
+   returns `None` when there is nothing to run, and `feed` skips the finishing call when nothing is
+   left. A/B confirmed the new test fails without the guard.
+2. **72% of turns were thrown away.** The yield now depends on *which window* the waiting
+   observation is for: `YIELD_S` (2 s) when the user has moved to a different window, because the
+   turn is writing about a screen they have left, and `SAME_SCREEN_YIELD_S` (15 s) while they stay
+   put. Tracked through `_latest_context_key` / `_turn_context_key`.
+3. **Live commentary repeated itself.** The repeat check ran over `[]` in chatty mode. It now runs
+   over `CHATTY_REPEAT_S` (180 s) of `_recent_sent` instead of the whole day, so a topic can come
+   back without being said three times in a minute. The rate floor stays off, as the user asked.
+4. **The daemon outlived its agent.** `MacObserver --daemon` only noticed through stdin EOF, which
+   never arrives while it is stalled inside ScreenCaptureKit. It now watches `getppid()` on its own
+   thread. Verified by SIGKILLing an owner process: the daemon exits within ~1 s.
+
+Verified on a 178 s live run with the 4B: **repeats 0 of 6 (was 5 of 8)**, with the refusal visible
+in the trace; turns cut short 62% (was 72%) and producing output 46% (was 36%); gap between text
+observations **1.48 s median (was 4.17 s)**; peak RSS 0.57 GiB; `rc=0`, no crash, no leaked daemon.
+**End-to-end latency did not improve** (6.86 s vs 6.69 s median) and turn completion improved only
+modestly, because the screen genuinely alternated between two windows during the run, so the 2 s
+yield fired correctly; the relaxation only pays off while the user stays on one window, which has
+not been measured. Full suite excluding `test_vision.py`: **161 passed, 20 skipped**. Recorded in
+[Environment sensing benchmarks](experiments/env-sensing-benchmarks.md),
+[Agent harness](design/agent-harness.md) and [User interaction](design/user-interaction.md).
+
+## [2026-12-02] decide | full blast with no backoff, and an ask box in the notification panel
+
+The user reported full blast was "still extremely slow and backs off too much" and asked for a
+notification on every screen change with no backoff "unless the screen physically hasn't changed",
+plus a window to ask one-off questions at the notification area.
+
+**`--full-blast` is now its own flag.** It had been a bare alias for `--ignore-policy`, which turns
+off only the resource policy; every brake on talking stayed on. Seven were found, each measured and
+each on its own enough to produce near-silence. The two that mattered most were not pacing settings:
+
+- **A second yield site.** `_turn` rechecked the inbox before running each tool, so with a 0.5 s
+  poll the turn was killed between *composing* a notification and *sending* it: **34 replies
+  written, 6 sent, 21 turns lost there**. `_check_stop` and `_turn` now share `_should_yield_to_inbox`.
+- **Dedup.** `balanced` calls a screen unchanged at 90% text similarity and dhash ≤ 4, so a screen
+  where one line moved produced nothing. A new `blast` profile (99%, dhash ≤ 1, 0.5 s poll, pinned
+  so the policy cannot coarsen it) took the same 180 s window from **2 observations to 105**,
+  gap median 0.79 s.
+
+Also: the capture breaker went from a flat 120 s to 5 s doubling to a 120 s ceiling (one transient
+`capture_failed` had silenced a whole run); the repeat check and rate floor are off, leaving only an
+unchanged window dhash; turns are 2 steps rather than 4; and a refusal is terminal rather than an
+invitation to retry, since the screen cannot change inside a turn (19 notify calls, 6 sent).
+
+**Ask box.** The notification panel always carries an "Ask TinyJarvis" field under the card, with
+⌘K to bring it back. It reuses the `--ask` file protocol (`<id>.partial` → `<id>.question`, answer
+as `<id>.answer`); `ask_dir` is published in the HUD state. A question still preempts background
+work in full blast, so the answer arrives mid-commentary.
+
+Recorded in [User interaction](design/user-interaction.md). Tests added for the screen-change-only
+rule, both yield sites, the pinned blast profile, the breaker's recovery and ceiling, and the ask
+round trip. No claim is made here about the resulting notification rate: the measurement run was
+still going when this was written, and the numbers go in
+[Environment sensing benchmarks](experiments/env-sensing-benchmarks.md) when it lands.
+
+## [2026-12-02] explore | Propose Opening Night as a demoable memory-and-writing testbed
+
+Added and indexed [Opening Night](design/demo-testbed.md), a proposed fully local festival-production desktop with mail/chat/budget/document work, changed facts, cross-source help, a visible context-reset retrieval moment and an endurance variant. Recorded seeded ground truth, actual-capture eligibility, document/notification/memory scoring, source-linked usage timelines and device-versus-model power scope. Linked from [Evaluation](design/evaluation.md). Existing desktop/replay concepts may be reusable; no UI, dependencies, model run or new measurement was created.
+
+## [2026-12-02] measure | Profile the model: TPS, prefill, and where a turn's time goes
+
+The user asked for actual TPS and prefill numbers before further tuning, calling the model
+unacceptably slow. Measured on this M4 Pro (20-core GPU) with Qwen3.5-4B-MLX-4bit: **the model is
+not slow.** Prefill is 704 tok/s, ~78% of the chip's ~900 tok/s arithmetic ceiling for a dense 4B;
+decode is 59-72 tok/s on novel text against a ~124 tok/s bandwidth ceiling. Every millisecond of a
+turn is tokens x throughput, with no hidden overhead.
+
+Three candidate causes were tested and all rejected: the per-chunk `mx.eval` sync (larger chunks
+are *slower*), the ring cache (2% vs a plain KV cache), and the 16K budget (a 22% taper from 1.6K
+to 15.6K). Tokenisation is 0.2 ms and there is no kernel-compilation cost. A 3649 ms first
+`feed()` that looked like a warm-up turned out to be the 2188-token sink being prefilled at the
+normal 680 tok/s; a warm-up path would have moved that cost rather than removed it, and was not
+written.
+
+The one real win: the tick prompt was re-feeding 472 tokens of fixed instructions every turn.
+Moving them into the sink cut it 618 -> 156 tok, worth **1233 ms/turn (72%)** in a within-process
+A/B (1716 ms -> 483 ms). An earlier cross-run reading of this change as a 2.37 -> 3.14 s regression
+was wrong and is corrected in the page: prefill throughput on this machine drifts 675 -> 450 tok/s
+with background load, so only within-process comparisons count.
+
+Recorded as section 5 of [Environment sensing benchmarks](experiments/env-sensing-benchmarks.md),
+with the steady-state turn budget (~0.85-1.9 s) and the note that the slowness the user saw came
+from the loop brakes in section 4, not the model. Index line updated. Probe scripts were scratch
+files outside the repo; `experiments/env/profile_model.py` gained the within-run A/B.
+
+## [2026-12-03] measure+change | Full blast: stop regenerating what was just sent
+
+Two guarded 180 s `--full-blast` runs with the 4B, recorded as section 6 of
+[Environment sensing benchmarks](experiments/env-sensing-benchmarks.md). The first gave 16
+notifications in 180 s but spent 38 generations and 28 tool calls to do it: after every sent
+notification the model generated one more closing line whose only purpose was the journal, and which
+restated the notification.
+
+Changed `_turn` in `core/agent/loop.py` so that in `--full-blast` only, a tick turn ends the moment
+a `notify` returns `Sent.`, journalling the notification body instead of regenerating it. Safe
+because a tick turn is rolled back to its `mark` regardless. The adaptive mode is unchanged.
+
+Result: generations per notification **2.4 -> 1.26**, notifications 16 -> 19, observation ->
+notification median 6.16 s -> 5.09 s and max 30.58 s -> 12.57 s. Noted explicitly in the page that
+the two runs are **not** a controlled A/B (155 vs 99 observations, one capture failure in the
+second), so only the generations-per-notification ratio isolates the change.
+
+Also recorded what is now the bottleneck: ~4 observations fed per turn at up to 2500 chars each is
+~2500 tokens of mostly near-duplicate page text per turn, ~4 s of prefill at the measured
+600-700 tok/s. Three untested options for cutting it are listed in the page. Tests added for the
+early turn end, for a refused notify still closing the turn, and for the adaptive mode keeping its
+closing line (`tests/test_live_cadence.py`); suite 176 passed, 20 skipped.
+
+
+## [2026-12-03] explore | Inspect real notifications, broaden collection, and reject frequency as a quality metric
+
+Added experiments/notification-quality.md and its ENTRY index entry. Updated activity sensing, agent harness, user interaction and evaluation pages with the user's requirement for several distinct useful points on static screens, bounded background-window sampling, saved verbatim emission/evidence records, the debugger Sent tab and independent evaluator workflow. Preserved a completed baseline (0/3 useful) and one explicitly approved 180-second 4-bit Qwen3.5-4B run on the M4 Pro (3 GiB RSS guard, 2.34 GiB peak, 14 emissions/14 HUD-file IDs, 0/14 useful). Broader acquisition succeeded; usefulness did not. Documented the subsequent focus-rotation/exact-source checks as not model-validated, inactive-tab limits, and HUD-file vs visual delivery distinction. Supersedes the earlier full-blast ban on additional notifications for unchanged screens; distinct information, not pixel change, determines eligibility. All private verbatim artifacts stay in ignored local experiment results.
+
+## [2026-12-03] measure+change | Notification cadence and quality, on the real application
+
+Recorded as section 7 of [Environment sensing benchmarks](experiments/env-sensing-benchmarks.md).
+All measurement moved to `./scripts/run-full-blast.sh` with the real HUD and `~/.tinyjarvis`,
+after the user pointed out that earlier numbers came from `guarded_live_run.py` rather than the
+product. A HUD-equivalent poller confirmed delivery is 1:1, so every shortfall was the agent not
+sending.
+
+The agent attempts to notify about every 4 s; nearly all attempts were being refused at the tool
+boundary. The refusals that looked like an over-strict evidence gate were caused by **a locked
+screen**: ScreenCaptureKit cannot capture `loginwindow`, so observations carried no text, and
+with no captured text no `evidence` value can pass. Two runs were invalidated before this was
+found. Added a lock-screen skip, a narration guard, evidence acceptance from any recently
+captured window, automatic `— from <App: Window>` attribution, a reworded-repeat check keyed on
+numbers/times/dates, and `COALESCE_WINDOWS` 4 -> 2.
+
+Reached 6-10 s while new content is on screen (six notifications in 47 s, 7.8 s mean) with
+clearly better content. Recorded honestly that the whole-run average is longer because cadence
+tracks screen novelty, and that on a static screen a 6-10 s cadence and never repeating cannot
+both hold. A change that would have raised delivery by dropping unusable quotes was reverted:
+it let the agent state a remembered value with no evidence, and a test caught it.
+
+Corrected an earlier claim of ~19 notifications in 180 s: the real app gives 8 in 195 s at
+baseline. Two `tests/test_agent.py` assertions were updated to `tick.md`'s reworded
+"Already sent" heading. Suite 208 passed, 20 skipped.
+
+
+## [2026-12-03] explore | Continue notification refinement with controlled evidence and preserve resource-stop failure
+
+Extended notification-quality.md, its ENTRY summary, and harness/evaluation pages with current-state trace inspection, a completed six-scenario replay (1/9 useful), failed initial prompt-export attempt, source-scoped sent history fix, and opt-in private grounding/same-model review experiments. Saved every emitted message and independent per-message judgments. The user-approved15-minute/3GiB/4K session was stopped at3MB free swap; its incomplete1/2 useful result and1/1 negative false-alert are explicitly not a completed quality benchmark. Later prompt and cache improvements pass89 lightweight checks but are not model-validated. Goal remains active; quality is not solved and resource guards must remain enforced.
+
+## [2026-12-03] explore | Align notification evidence with the actual cited window
+
+Updated notification-quality.md with a saved read-only post-guard run snapshot exposing mismatched cited/highlighted sources. Unified actual-source resolution for review, emission evidence and sent history, with180-second freshness;91 lightweight tests pass. Prepared independent unrun holdout fixtures with multiwindow/static-screen opportunities and negatives. Historical automatic observation injection remains an opt-in unvalidated experiment; no claim of improved general usefulness or completed goal. Model retry approval remains pending after the swap-guard stop.
+
+## [2026-12-03] explore | Preserve completed live quality failures and prompt phase timing
+
+Extended notification-quality.md and its ENTRY summary with the completed read-only pid11075 snapshot and independent0/11 useful review. Recorded fictional-task blends, unsupported certainty, self-referential narration, and the shorter source-kind/entity/uncertainty prompt revisions. Applied phase attribution by tick start, not message time, and explicitly withheld causal or general-quality success claims. No additional model was loaded by this goal turn; controlled retry approval after the swap stop remains the required next step.
+
+## [2026-12-03] explore | Correct the evidence-gate diagnosis and redesign the live prompt around user intent
+
+Measured, in notification-quality.md, that 21 of 45 evidence refusals quoted captured screen text exactly and were refused only because `_notification_source` ignored `log/`; a fuzzy match would have recovered 0, so gate strictness was left unchanged and the lookup widened to attributed `[OBS]` segments instead. Recorded and fixed a self-inflicted tick-rate regression (7.4 s to ~19 s) from re-flattening the log on a wall clock. Recorded the user's answers on what a notification is for in user-interaction.md and rewrote `tick_chatty.md` to rank question/gap/connection above screen restatement, permitting marked hedges. Prompt effect is not yet measured; the prior independent 0/11 useful rating still stands.
+
+## [2026-12-03] explore | Measure the question/gap prompt on the real app
+
+Added the post-redesign live run to notification-quality.md: 10 sent in 249 s with a 6.1-7.1 s stretch, attempt efficiency 14% to 23%, evidence refusals 46/79 to 22/43, and attribution on every message. Recorded two surviving inference defects (unsupported derived arithmetic across two grounded facts; a spurious cross-source link admitted by the weakened connection rule) and marked the 5/10 usefulness read as self-rated and not comparable to the independent 0/11 and 0/14 ratings.
+
+## [2026-12-03] explore | Fix observation-drain starvation of the model tick
+
+Recorded in agent-harness.md a measured harness bug: `_feed_inbox` drained the observation queue with an unbounded loop while the observer thread refilled it, so on backlog the model took no turn for 47 s (34 observations, ~22 K tokens of prefill) in a real full-blast run. Bounded the drain to the queue length at entry so `work()` always reaches its tick branch. Also compressed `tick_chatty.md` from 631 to 469 words, since tick prompt length is the measured per-turn latency lever, and added prompt guards for the two inference defects found in the previous run (unsupported derived arithmetic; cross-source links without a shared named entity).
+
+## [2026-12-03] explore | Set up precision/policy comparison, remove canceled9B, and preserve memory stops
+
+Added model-policy-precision.md and ENTRY index entry. User approved larger-model/policy experiments, then explicitly canceled9B and requested4B8-bit. Verified9B cache deletion (5,977,068,992bytes); downloaded/pinned4B8-bit, without loading it. Completed frozen4-bit held-out baseline, independently blind-graded4/11 useful. Built matched scene/fixed-demand foreground profiling, external/raw telemetry, UI frame probes and reporting. The8-bit preflight refused insufficient headroom, and even the no-model baseline stopped at pressure2 after117.3s. Closed experiment-owned demo/server and retained partial graphs/data. No8-bit quality or policy superiority result claimed.
+
+## [2026-12-03] decide | Retain original4-bit model and cancel8-bit trial
+
+Recorded D28 and updated model-policy-precision.md plus ENTRY summary: user selected the original Qwen3.5-4B MLX4-bit model. Verified runtime/launcher defaults already match; reset experimental profiler default and3GiB guard to4-bit. Canceled the8-bit trial without starting another model; retained prior experiment artifacts and the unused8-bit cache. Profiling remains deferred for safe memory conditions; model selection does not resolve notification quality.
+
+## [2026-12-03] decide | Foreground screen is the default focus; rotation is the fallback
+
+Recorded in activity-sensing.md the measurement behind the user's report that notifications discuss unrelated windows: strict round-robin focus put 20 of 41 turns on a background window, median focus age 39 s, and per-conversation Messages windows kept abandoned threads in the rotation for 180 s. On the user's instruction, focus is now the latest foreground window, with rotation entered only when its text is unchanged since the previous turn. Noted the expected trade: less novelty supply, so more IDLE turns and lower cadence.
+
+## [2026-12-03] explore | Add time-window Mac metrics to the debug HUD
+
+Updated user-interaction.md and ENTRY for the new History tab: 1/5/15/30-minute charts of existing Mac and agent telemetry, pause/resume, Clear, optional additional sensor fields and a bounded numeric-only 30-minute buffer. Recorded passing release build, payload and standalone history checks, plus visual preview checks without loading a model. Explicitly withheld any unmeasured overhead claim.
+
+## [2026-12-03] explore | Foreground grace turn, and a fast-paced Opening Night
+
+Recorded in activity-sensing.md a three-run comparison of focus selection: rotating on the first unchanged turn left foreground focus at 54%, because deduplicated frames look like a stopped screen; giving the foreground a second turn raised it to 67% with median focus age 6 s and no cadence cost (18 sent either way). Rebuilt the Opening Night testbed in demo-testbed.md on the user's instruction: 25 scenes at 3 s across seven surfaces, four parallel superseding storylines, two derivable conclusions (curfew overrun 21:47 vs 21:30; 243 against 240 seats), a resolved incident, two unanswerable questions and four distractors. Grading went 4 fields to 6; the reference scores 6/6 with 6 non-repeating notifications, and checkpoints are found by marker rather than hardcoded scene index. No live model run against the new scenario yet.
+
+## [2026-12-03] explore | Prepare five-minute demo policy comparison without launching it
+
+Updated model-policy-precision.md, demo-testbed.md and ENTRY after source/process inspection. Reused the existing profiler design and recorded its demo-only, scene-count, timing, manifest and reporting gaps in experiments/model_policy/FIVE_MINUTE_PLAN.md. Proposed matched 300-second arms, resource/progress/policy/capture figures and saved notification review; workload selection remains pending. Found the native demo open, no matching active benchmark in the process snapshot, and only an incomplete no-model baseline here. No model, benchmark, workload, sensor session or tests started. Corrected the testbed page's obsolete unbuilt status without changing prior measured results.
+
+## [2026-12-03] explore | Clarify continuous-work baseline for the demo comparison
+
+Updated model-policy-precision.md and the linked five-minute protocol after the user clarified that processing a quiet screen is part of TinyJarvis's expected ongoing work. Inspected static-evidence revisits, S0 enforcement bypass, 20% battery eco duty and zero-duty/unload states. Added cause-labeled activity and reasoning-turn metrics so policy inactivity is distinguishable from scheduling, exhausted evidence and sensing failures. No model, benchmark or tests run; runtime unchanged.
+
+## [2026-12-03] explore | Recheck demo benchmark readiness and observe an existing model run
+
+Updated model-policy-precision.md with a later process snapshot showing an independently started 380-second full-blast4-bit agent. Left it untouched. Confirmed demo/HUD binaries exist but the matched five-minute runner and reporting changes remain unimplemented. No new run or tests launched; earlier no-agent observation remains historical rather than current.
+
+## [2026-12-03] explore | OCR-tolerant quoting, a dedup regression, and objective scoring
+
+Reversed an earlier conclusion in notification-quality.md: after the lookup fix, 19 of 29 remaining evidence refusals were OCR damage at 0.80-0.90 similarity, not fabrication, so `_quotes()` now accepts >=0.82 matches that preserve every digit; "not in any window" fell 29 to 9. Recorded two defects run 7 exposed and run 8 verified fixed: the agent sending IDLE through the HUD, and this session's own attribution line diluting the novelty check below threshold so six near-identical notifications shipped. Added `score_notifications.py` and a per-run table: the composite sits flat near 50% across runs 6-8. Cadence remains unmet with the binding constraint now identified as repeat refusals (34 of 79), and OpeningNight.app being open accounts for the fixture share.
+
+## [2026-12-03] explore | Live runs against the scenario blocked by window occlusion
+
+Recorded in demo-testbed.md two failed live attempts and their measured cause. Unpinned, the agent followed the foreground window and narrated the operator's own terminal analysis back as advice, which is kept as a real failure mode. Pinned with `--window-id`, it produced no observations: every poll on the demo window returned `dhash_skip` with 0 characters and no error while the scenario was confirmed advancing, though a direct `ocr_window` call returned 767 characters, so macOS is throttling the occluded WebView's rendering and the captured frame never changes. The demo window must be visible for the whole run; this was not resolved and no agent score against the scenario exists yet.
+
+## [2026-12-03] decide | Make the adaptive policy visible and switchable from the HUD
+
+Diagnosed the user's report that adaptive produced no notifications: measured ECO_CRUISE at 20% duty from `battery_eco` plus PAUSE_WARM at zero duty from a GPU spike, held by hysteresis, so `work()` returned before any turn. Recorded in adaptive-compute.md. Added a `policy_paused` trace, once per distinct reason, because the early return was silent and a paused agent looked identical to a broken one. Added a HUD toggle writing `control/policy.request`, consumed between turns like the existing reset request, which also restores FULL_BURST when enforcement is switched off; the HUD shows duty cycle or an orange PAUSED state with the policy's reason. Thresholds unchanged; whether battery should mean 20% duty is left open.
+
+## [2026-12-03] explore | Fix adaptive notification turn starvation
+
+Qualified the earlier “nothing was broken” policy diagnosis in adaptive-compute.md after inspecting the existing live process, HUD snapshot and trace: successful sends coexist with repeated new-observation cancellations and resource-driven pauses/unloads. Same-window cancellation used wall time, consuming the turn budget during adaptive pacing and pauses. Changed adaptive same-window yielding to bounded model-work time; retained different-window freshness and resource/user interrupts. All 55 focused scheduler/control/feed tests and diff checks passed. No model launched or existing process restarted; live cadence remains unverified.
+
+## [2026-12-06] restructure | Consolidate TinyJarvis LaTeX paper into ~6-page main body + Appendices A-F
+
+Restructured `wiki/report/` into a consolidated 6-page main paper (`Abstract`, `1. Introduction`, `2. Related Work`, `3. Long-Running Agents with StreamingLLM and RAG`, `4. Managing Harness Usage on the Laptop`, `5. Conclusion`) with detailed studies moved to `Appendices A-F` (`sections/07_appendix.tex`). Added two editable Figma architecture figures (`fig_arch_streaming_rag.png` and `fig_arch_laptop_env.png`), unified the long-horizon ablation table (`Table 1`, ReAct full-context baseline vs. TinyJarvis ablations), added policy effectiveness and live dwell analysis (`Table 2`, including 0 RPM battery fan-silence and S1<->S3 oscillation traces), and consolidated fixed-KV Metal / M5 NAX / 3-regime native runtime highlights (`Table 3`). Compiled cleanly with `tectonic` (6-page main body, 26 pages total).
 
 ## [2026-12-05] decide | calibrated 3-bit model declined
 
@@ -695,3 +1179,9 @@ GPU returned by the eval session (its matrix finished). Steps, all measured on t
   - New LaTeX section `report/sections/04c_ext_benchmarks.tex`, `\input` in `main.tex`. Not compiled, because no LaTeX toolchain is installed.
 - **Figures:** `report/figures/fig30–33` (fig33 = telemetry timeline).
 - **Correction:** the Setup's macOS line now notes that the 2026-12-05/06 runs were on 27.2.1.
+
+## [2026-12-06] merge | local ext-benchmark work merged with origin/main
+- Merged `origin/main` (c72ac4f, the paper restructure into a main body plus appendices, and `core/env`) into the local ext-benchmark commit.
+- `report/main.tex`: kept the restructured layout. `sections/04c_ext_benchmarks.tex` is now `\input` as an appendix section after `07_appendix`, and its refs point to `sec:lh-benchmarks` and `tab:lh-main`, because `04b` is no longer included. Not compiled (no LaTeX toolchain).
+- **Stale:** the "Interim MT-Eval and MemoryAgentBench" paragraph in `07_appendix.tex` still says the DetectiveQA/OOLONG reruns are paused; the final numbers are in the 04c appendix section.
+- `ENTRY.md`: kept both the ext-benchmarks lines and the fan-silence page.

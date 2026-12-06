@@ -1,0 +1,101 @@
+\section{Managing Harness Usage on the Laptop}
+\label{sec:laptop-harness}
+
+Bounding the KV cache prevents unbounded memory growth, but an always-on agent still shares unified memory, memory bandwidth, GPU compute, and chassis thermals with foreground apps. Coexisting unobtrusively requires controlling three coupled layers: (1)~\emph{sensing} the desktop without wasting compute or leaking secrets (Section~\ref{sec:env-abstraction}), (2)~\emph{scheduling} inference and sensing from low-level hardware telemetry (Sections~\ref{sec:iokit-constraints} and~\ref{sec:policies}), and (3)~\emph{executing} fixed-capacity attention without eviction stalls or memory bloat (Section~\ref{sec:metal-kernels}). We evaluate contention, sensing, live policies, and Metal decode on a 24\,GB Apple M4 Pro ($273$\,GB/s memory bandwidth, $\sim 60$--$68$\,tok/s solo), complementing the 32\,GB Apple M5 ($153$\,GB/s, $\sim 41$\,tok/s) used for the long-horizon agent benchmarks (Section~\ref{sec:streaming-rag}) and M5 tensor-core prefill (Section~\ref{sec:metal-kernels}).
+
+\subsection{Continuous-Operation Constraints and Zero-Root Apple IOKit Telemetry}
+\label{sec:iokit-constraints}
+
+Controlled contention experiments running \texttt{Qwen3.5-4B-MLX-4bit} alongside isolated foreground workloads on our 24\,GB M4 Pro (full traces in Appendix~\ref{app:m4-study}) reveal five platform realities that rule out naive OS-level throttling:
+\begin{enumerate}
+  \item \textbf{Unified memory bandwidth is the primary contention axis.} Autoregressive 4-bit decode is memory-bandwidth-bound: unthrottled generation pins the GPU at $99.97\%$ occupancy while DRAM ($5.53$\,W) and the on-chip memory fabric ($8.43$\,W) draw $13.97$\,W---matching the GPU ($14.25$\,W) and adding $+40$\,W total. As a result, a memory-bandwidth-bound foreground workload slows by $+26.8\%$ mean ($+43.6\%$ p99), while CPU UI workloads absorb $+44.4$\,W and $+12.9^\circ\text{C}$ of thermal stacking.
+  \item \textbf{macOS thread priorities do not throttle Metal GPU inference.} Setting \texttt{QOS\_CLASS\_BACKGROUND} throttles pure-CPU loops $\sim 6\times$, yet Metal GPU command buffers still run at $99.95\%$ occupancy and $29.6$\,W regardless of thread priority (Appendix~\ref{app:m4-study}). The harness must therefore pace and yield explicitly in user space.
+  \item \textbf{GPU DVFS creates a non-monotonic energy curve.} Apple Silicon dynamically scales GPU voltage and frequency across discrete operating points (P-states $1$--$15$). At $50\%$ decode duty cycle, the GPU stays pinned near peak P-state ($14.7$), making $50\%$ the \emph{least} efficient point for incremental system energy ($0.94$\,J/tok vs.\ $0.69$\,J/tok at $100\%$). Dropping to $\le 25\%$ duty allows DVFS to step down to P-state $8.5$ ($25\%$) and $4.1$ ($10\%$), cutting GPU power by $97\%$ ($14.40\to 0.44$\,W) and improving both GPU efficiency ($1.8\times$: $0.113$ vs.\ $0.207$\,J/tok) and incremental system energy ($0.62$\,J/tok). Because lower P-states also lengthen per-token latency ($\sim 14\to 27$\,ms), naive latency-based contention detectors falsely trip during low-power pacing.
+  \item \textbf{Allocator buffer bloat dominates reversible RAM.} Uncapped MLX GPU buffer pools grew a single 4B process to $12.45$\,GB; flushing the allocator cache (\texttt{mx.clear\_cache()}) with a $64$\,MB cap reclaims $1.61$\,GB in $28.9$\,ms with zero context loss. By contrast, shrinking an $8\text{K}$ KV cache to $512$ tokens frees only $185.6$\,MB because \texttt{Qwen3.5-4B}'s 24 Gated DeltaNet recurrent states are fixed-size---making fast full unload ($69.1$\,ms; $1.26$\,s warm reload) essential under severe memory pressure.
+  \item \textbf{Standard OS thermal and memory-pressure APIs react too late.} During sustained $93.7$\,W load, \texttt{pmset -g therm} reported ``No thermal warning'' at $80.7^\circ\text{C}$ die temperature and $3{,}554$\,RPM fans, while the OS memory-pressure level remained \texttt{Normal} during $0.5$--$4.6$\,GB/s VM compression bursts.
+\end{enumerate}
+
+Because coarse OS flags miss contention and \texttt{powermetrics} requires \texttt{sudo}, \tinyjarvis{} reads three layers of \textbf{zero-root Apple IOKit and kernel telemetry} directly from user space (complete API and sensor provenance in Appendix~\ref{app:telemetry}):
+(i)~\textbf{Physical hardware sensors} via \texttt{AppleSMC} and \texttt{IOHID}---fan tachometers (RPM), board power shunts (total Watts), $14$ on-die silicon thermal diodes (leading OS thermal warnings by $30$--$60$\,s), and battery state;
+(ii)~\textbf{Hardware DVFS and per-rail power counters} via \texttt{libIOReport}---GPU P-state residency histograms, per-core CPU utilization, and per-subsystem power (\texttt{GPU}, \texttt{DRAM}, memory fabric, \texttt{CPU}); and
+(iii)~\textbf{Kernel virtual-memory counters} via XNU Mach VM (\texttt{host\_statistics64}, \texttt{libproc})---VM compression and swap-out rates (MB/s) plus true process physical footprint (\texttt{ri\_phys\_footprint}, which captures wired Metal GPU allocations omitted by POSIX RSS).
+
+\subsection{Laptop Setup, Local OCR, and the Environment Abstraction}
+\label{sec:env-abstraction}
+
+Figure~\ref{fig:arch-laptop-env} depicts the end-to-end laptop stack. To decouple desktop sensing from inference, we wrap macOS in an RL-style \textbf{Environment abstraction} (\texttt{core/env/}) split between a lightweight native Swift~6 daemon (\texttt{MacObserver}, $4.4$\,MB idle RSS) and a pure-stdlib Python orchestrator. On each poll, \texttt{MacObserver} reads window metadata ($0.8$--$1.3$\,ms) and degrades gracefully across macOS privacy permissions: Accessibility UI trees (if granted, capped at $250$ nodes / $50$\,ms) $\succ$ six zero-popup app scrapers (browsers, IDEs+\texttt{git}, terminals, notes/PDFs, chat, Finder) $\succ$ single-window \texttt{ScreenCaptureKit} with a 64-bit perceptual hash (\texttt{dHash}) and local Apple \texttt{Vision} OCR $\succ$ metadata fallback. A pre-capture \textbf{Privacy Gate} blocks password managers, Keychain, and Private browser tabs before any pixels are read ($0$\,ms), followed by local regex/Luhn PII redaction.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.88\textwidth]{figures/fig_arch_laptop_env.png}
+  \caption{End-to-end laptop stack of \tinyjarvis{}: native Swift \texttt{MacObserver} inputs and calibrated Apple Vision OCR feeding the privacy-gated, asynchronous \texttt{core/env/} abstraction (top), regulated by zero-root Apple IOKit/SMC/IOReport telemetry, the five-strategy adaptive policy (\texttt{S0}--\texttt{S4}), and fixed-KV custom Metal kernels (bottom).}
+  \label{fig:arch-laptop-env}
+\end{figure}
+
+Empirical OCR sweeps across four live apps (Appendix~\ref{app:env-bench}) uncovered a sharp resolution trap: downscaling captures destroys Apple Vision \texttt{.fast} recall ($2$--$7\%$ at $720$--$960$\,px, $0\%$ on dark-mode IDEs), whereas \texttt{.fast} at \textbf{native Retina} recovers $90.8$--$95.7\%$ recall in $114$--$143$\,ms ($5\times$ faster than \texttt{.accurate}) and \texttt{.accurate} at $1280$\,px hits $96\%$ mean recall including small serif web text. Four \texttt{CaptureBudget} presets (\texttt{rich}, \texttt{balanced}, \texttt{low\_power}, \texttt{minimal}) allow the adaptive policy to scale sensing alongside inference; \texttt{minimal} recycles the Swift daemon in $74.7$\,ms, reclaiming $251.5$\,MB of cached Vision RAM ($255.3\to 3.8$\,MB). Two-stage deduplication (\texttt{dHash} plus normalized titles stripping animated terminal spinners and line-level deltas) cuts OCR invocations by $89.3\%$ and ingested tokens by $90.3\%$. Moving capture onto a dedicated asynchronous worker (\texttt{AsyncScreenCapture}, bounded 8-frame queue) eliminated $10$--$25$\,s OCR stalls from the agent loop ($44$\,ms tick), and foreground-first scheduling with a one-turn grace period raised foreground focus from $51\%$ to $67\%$ (median observation age $39\to 6$\,s).
+
+\subsection{Adaptive Policies (\texttt{S0}--\texttt{S4}), Effectiveness, and Live Policy Activity}
+\label{sec:policies}
+
+\texttt{core/control/} maps telemetry to \textbf{five nested operating strategies} that jointly govern inference duty cycle, memory budget, and sensing preset:
+\texttt{S0 FULL\_BURST} ($100\%$ duty, $256$\,MB MLX cache, \texttt{balanced} OCR; idle AC or user boost);
+\texttt{S1 ECO\_CRUISE} ($20\%$ duty—positioned cleanly below the $50\%$ GPU DVFS knee—$128$\,MB cache, \texttt{low\_power} OCR; battery ceiling);
+\texttt{S2 PAUSE\_WARM} ($0\%$ duty yield in $11.2$\,ms, weights hot);
+\texttt{S3 TRIM\_MEMORY} (pause + \texttt{mx.clear\_cache()} $64$\,MB cap + KV trim + \texttt{minimal} daemon recycle, $28.9$\,ms); and
+\texttt{S4 EVICT\_COLD} (full model unload in $69.1$\,ms, $1.26$\,s warm reload).
+
+At startup, \texttt{AdaptivePolicy} probes Mac RAM, core topology, and fan limits (\texttt{HardwareProfile}), converts raw telemetry into normalized $0..1$ pressure scores, and applies asymmetric AIMD hysteresis (immediate 1-sample down-shift, $3$\,s quiet ramp-up, $30$\,s unload dwell). Two hardware-grounded guards prevent false oscillation: (i)~active GPU contention requires \emph{both} GPU occupancy $\ge 75\%$ and per-token latency $\ge 1.4\times$ solo baseline (eliminating DVFS false trips); and (ii)~paused GPU occupancy is weighted by P-state ($\text{gpu\_active}\cdot\min(1, P/8)$) so idle $60$\,Hz display compositing ($55$--$75\%$ at P-state $1$--$2$) never blocks recovery. A menu-bar companion (\texttt{TinyJarvisHUD}) surfaces live strategy/reason telemetry, $1$--$30$\,min metric sparklines, and a policy ON/OFF toggle.
+
+\begin{table}[t]
+\centering
+\caption{Adaptive policy effectiveness under controlled contention (top; M4 Pro AC, vs.\ static unthrottled) and measured strategy dwell shares during live desktop runs (bottom; M4 Pro 24\,GB with daily apps open, $18.7$--$20.6$\,GiB RAM used, $11.6$--$13.0$\,GiB swap active).}
+\label{tab:policy-eval}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}l Y r r@{}}
+\toprule
+\textbf{Controlled Study} & \textbf{Foreground \& Thermal Impact (Adaptive vs.\ Unthrottled)} & \textbf{Energy $\Delta$} & \textbf{React} \\
+\midrule
+Exp 6 ($52$\,s mixed load) & GPU frame $10.76\to 10.09$\,ms ($100\%$ solo); UI p99 $-17.3\%$; peak die $-6.6^\circ\text{C}$ & \textbf{$-$34.4\%} & $8.6$--$29.5$\,ms \\
+Bench B ($36$\,s \texttt{FakeNotion}) & Mem-BW overhead $-85\%$; GPU overhead $-83\%$; peak die $-2.9^\circ\text{C}$ & \textbf{$-$37.4\%} & $5.9$--$19.3$\,ms \\
+\midrule
+\textbf{Live Dwell Run} & \textbf{Observed Strategy Share (\texttt{S0} / \texttt{S1} / \texttt{S2} / \texttt{S3} / \texttt{S4})} & \textbf{Thermal / Swap} & \textbf{Key Observation} \\
+\midrule
+Live Run 1 ($117$\,s, AC) & \texttt{S0}: 28\% \;\texttt{S1}: 17\% \;\texttt{S2}: 26\% \;\texttt{S3}: 28\% \;\texttt{S4}: 0\% & $3.48$\,GB; no evict & 8 \texttt{S3} trims (compress) \\
+Live Run 2 ($180$\,s, Batt.) & \texttt{S0}: 0\% \;\;\texttt{S1}: 43\% \;\texttt{S2}: 9\% \;\;\texttt{S3}: 46\% \;\texttt{S4}: 0\% & $3.41$\,GB; no evict & \texttt{S2} $26\to 9\%$ post-fix \\
+Fan-Silence ($295$\,s, Batt.) & \texttt{S0}: 0\% \;\;\texttt{S1}: 64\% \;\texttt{S2}: 0\% \;\;\texttt{S3}: 36\% \;\texttt{S4}: 0\% & \textbf{0\,RPM}, $42.3^\circ\text{C}$, 0\,swap & 41 \texttt{S1}$\leftrightarrow$\texttt{S3} flaps \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Controlled Effectiveness and Live Policy Dwell.}
+Under controlled mixed workloads (Table~\ref{tab:policy-eval}, top; Appendix~\ref{app:m4-study}) and a $36$\,s scripted desktop-app testbed (\texttt{FakeNotion} Bench~B, Appendix~\ref{app:env-bench}), the policy reacts in $6$--$30$\,ms, restores foreground GPU speed to $100\%$ solo, removes $85\%$ of memory-bandwidth slowdown, cuts UI p99 latency $17.3\%$, lowers peak die temperature up to $6.6^\circ\text{C}$, and saves $34.4$--$37.4\%$ system energy. Profiling \emph{how often each strategy activates} during live daily-use runs on a heavily loaded 24\,GB MacBook (Table~\ref{tab:policy-eval}, bottom) yields two operational lessons: (1)~on battery with Cursor, Notion, Safari, Messages, and iTerm open ($19.8$--$20.6$\,GiB used, $13.0$\,GiB swap), \texttt{S1} ($64\%$) and \texttt{S3} ($36\%$) held fans at \textbf{0\,RPM across all 148 samples}, peak die at $42.3^\circ\text{C}$, and swap-out at \textbf{0\,MB/s}, with \texttt{S4} never firing in any live 4B run; and (2)~OS VM compression---not heat---drove nearly every live backoff ($28$--$46\%$ \texttt{S3} dwell), causing $41$ \texttt{S1}$\leftrightarrow$\texttt{S3} transitions in $5$ minutes that repeatedly trimmed context to $3{,}212$ tokens ($45/148$ samples). Replay simulation showed compression-threshold hysteresis cuts flapping by $74.1\%$, and switching same-window yielding to model-work time prevented adaptive pauses from cancelling the agent's own turns; live post-hysteresis and plugged-in AC acoustic runs remain to be re-measured.
+
+\subsection{Custom Metal Kernels for Fixed-Capacity KV Caches}
+\label{sec:metal-kernels}
+
+Standard local runtimes (\texttt{mlx\_lm}, \texttt{llama.cpp}, Ollama) grow KV caches dynamically---and neither \texttt{llama.cpp} nor Ollama supports StreamingLLM KV shifting on hybrid DeltaNet+Attention \texttt{Qwen3.5-4B} (Appendix~\ref{app:metal}). Because \tinyjarvis{} \textbf{knows its StreamingLLM KV capacity upfront} ($8\text{K}$/$16\text{K}$/$32\text{K}$), we pre-allocate fixed circular buffers once and specialize three custom Metal kernel layers around that invariant (Table~\ref{tab:metal-summary}; full ablations and $60\text{K}$ traces in Appendix~\ref{app:metal}). Kernels~(1) and~(2) run directly inside the MLX \tinyjarvis{} harness evaluated in Section~\ref{sec:streaming-rag}; Kernel~(3) is a standalone native Swift+Metal inference prototype establishing the footprint and multi-agent ceiling once Python/MLX runtime overhead is removed:
+
+\begin{enumerate}
+  \item \textbf{In-Place Ring-KV Decode (\texttt{ring\_attention.py}, active in MLX harness):} Stores unrotated \texttt{BF16}, group-64 \texttt{Q8}, or affine \texttt{Q4} keys and values in a circular buffer with $O(1)$ wrap ($0$\,B eviction copy). A 3-stage Metal pipeline fuses query/key normalization, RoPE, and quantized ring insertion (Stage~0); runs branchless 3-segment FlashDecoding with inline dequantization, recurrence-based relative RoPE, and online softmax shared across all 4 GQA heads per SIMD group (Stage~1); and fuses split-reduction with output gating (Stage~2). On multimodal 4B+Vision at $16\text{K}$ (M4 Pro), \textbf{Ring-KV (Q8)} matches baseline speed ($60.0$ vs.\ $60.7$\,tok/s; $5/5$ exact greedy parity) while cutting eviction stalls $1.89\times$ ($41.1\to 21.7$\,ms), transient MLX spikes $13.7\times$ ($+485.8\to +35.4$\,MiB), peak RAM by $674$\,MiB, and KV DRAM traffic by $48.7\%$ ($-16.7$\,GB/s; $-72.0\%$ for Q4). Across a $60\text{K}$-token multi-turn stream, Ring-KV + Metal holds flat $3.38$--$3.60$\,GiB RAM and finishes $1.52\times$ faster than \texttt{llama.cpp}.
+  \item \textbf{Apple M5 NAX Fused Chunk Prefill (\texttt{ring\_prefill.py}, active in MLX harness):} To ingest $L{=}16$--$256$ observation tokens directly into a wrapped ring without materializing contiguous KV copies, paired SIMD groups stream \texttt{int8}/\texttt{bf16}/\texttt{Q4} ring tiles into Apple M5 GPU neural-accelerator tensor cores (NAX \texttt{matmul2d}) with lazy softmax rescaling. At $16\text{K}$ wrapped context on M5, this speeds per-attention-layer prefill up to \textbf{$9.7\times$} ($9.04\to 0.93$\,ms, $5$\,MiB vs.\ $267$\,MiB transient), lifting end-to-end 4B Q8 ingest to $531$--$1{,}066$\,tok/s ($1.36$--$3.5\times$ faster than \texttt{llama.cpp}) at lower KL to fp32 ($0.0015$ vs.\ $0.0027$) than unfused ring attention.
+  \item \textbf{Zero-Allocation Native Swift+Metal Prototype \& Sub-Agent Router (\texttt{MacMetalLLM}):} Eliminating Python/MLX entirely, our standalone runner maps text-only weights via clean OS-purgeable \texttt{mmap} ($2.26$\,GiB), fuses norm+quantized-matmul+SwiGLU ($203$ vs.\ $\sim 550$ GPU dispatches/token), runs DeltaNet in-place inside a $2.56$\,MiB scratch arena, and chunks layers for $<1.9$\,ms GPU preemption. With $32/32$ exact token parity, it shrinks $8\text{K}$ dirty footprint to \textbf{$251.7$\,MiB} ($2.5\times$ below \texttt{llama.cpp}, $12.7\times$ below MLX, $16.9\times$ below Ollama) and cold-loads in $104.8$\,ms. For parallel RLM sub-agents ($B\le 8$, Main@$8\text{K}$ + Sub@$2\text{K}$), \texttt{SubAgentRouter} dynamically selects $B{=}1$ scalar, $B{=}2$--$4$ weight-sharing vector, or $B{=}5$--$8$ $8\times 8$ matrix-multiply kernels---reaching $290.6$\,tok/s quiet ($4.32\times$) and $77.1$\,tok/s under $33$\,W contention ($6.70\times$ over \texttt{llama.cpp}) in $678$\,MiB dirty RAM.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\caption{Custom Metal kernel gains enabled by pre-allocated fixed-capacity Ring-KV caches on \texttt{Qwen3.5-4B} (full tables in Appendix~\ref{app:metal}). Top three rows run inside the MLX harness; \texttt{MacMetalLLM} is our standalone Swift+Metal prototype.}
+\label{tab:metal-summary}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}l l Y l@{}}
+\toprule
+\textbf{Kernel / Runtime} & \textbf{Chip} & \textbf{Design Leveraging Known Fixed KV} & \textbf{Measured Gain} \\
+\midrule
+Ring-KV Q8 Decode & M4 Pro & Unrotated Q8 ring + 3-stage fused FlashDecoding & $-49\%$ KV DRAM; $13.7\times$ $<$ spike; $-674$\,MiB \\
+Ring-KV BF16 60K & M4 Pro & $O(1)$ wrap vs.\ unbounded growth / copy+re-RoPE & Flat $3.4$\,GiB; $1.52\times$ $>$ \texttt{llama.cpp} \\
+NAX Ring Prefill & M5 & Split-$D$ \texttt{int8} NAX tensor ops on wrapped ring & Up to $9.7\times$/layer ($5$\,MiB); $1.4$--$3.5\times$ $>$ \texttt{llama.cpp} \\
+\texttt{MacMetalLLM} Router & M4 Pro & Clean \texttt{mmap} + zero-alloc + 3-regime $B{=}1$--$8$ MMA & \textbf{251.7\,MiB} dirty ($16.9\times$ $<$ Ollama); 291\,tok/s \\
+\bottomrule
+\end{tabularx}
+\end{table}
