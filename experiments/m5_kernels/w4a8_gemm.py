@@ -34,7 +34,7 @@ METAL_FUNC void nax_mma_i8(thread int (&c0)[8], thread int (&c1)[8],
   mpp::tensor_ops::matmul2d<desc, metal::execution_simdgroup> op;
   auto ca = op.template get_left_input_cooperative_tensor<int8_t, int8_t, int32_t>();
   auto cb = op.template get_right_input_cooperative_tensor<int8_t, int8_t, int32_t>();
-  auto cc = op.template get_destination_cooperative_tensor<decltype(ca), decltype(cb), int32_t>();
+  auto cc = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(ca)>, metal::remove_addrspace_t<decltype(cb)>, int32_t>();
   #pragma unroll
   for (short i = 0; i < 8; i++) { ca[i] = a[i]; cb[i] = b0[i]; cb[8 + i] = b1[i]; cc[i] = c0[i]; cc[8 + i] = c1[i]; }
   op.run(ca, cb, cc);

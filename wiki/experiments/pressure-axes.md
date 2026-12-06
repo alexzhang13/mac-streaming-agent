@@ -88,6 +88,14 @@ The process limit MLX starts with was 24.5×10⁹ bytes, about 22.8 GiB. The wir
 
 After the process exited, a fresh sample read memory used 19.0 GiB, compression 0, swap still 7.25 of 8.00 GiB, pressure Normal. The footprint that `clear_cache` had not returned was gone with the process.
 
+## macOS 27.2.1: IOReport energy counters frozen (found 2026-12-05)
+
+- **What happened:** after the 27.2.1 update, the raw `Energy Model` counters stay constant while the GPU is 100% busy. Measured: `GPU` stayed at 7666934 mJ for 16 s of 1 Hz samples during a benchmark cell. The channel names and units (`mJ`) have not changed.
+- **Effect:** `SensorMonitor` now reports `cpu_power_w`, `gpu_power_w` and `mem_bw_power_w` as 0.0. Before the update, `paper2/sysmon/ext_v3.jsonl` read about 28 W on the GPU under load.
+- **Still working:** `GPU Stats` residency (GPU active %, P-state), CPU residency, AppleSMC `PSTR` system power, die temperature, fans and memory.
+- **Who is affected:** in `core/`, only the HUD payload reads these watts (`core/agent/loop.py`); the adaptive policy does not (grep, 2026-12-05). The HUD now shows 0 W.
+- **Open:** the cause is unknown; it may be a privilege change, since `powermetrics` needs root. Not investigated further.
+
 ## What this does not cover
 
 The 9B and 14B weights were not loaded. Memory used was 19.4 GiB and the swap file was 7.25 of 8.00 GiB, and MLX's own default limit is already 22.8 GiB, so a limit would not have saved a real load. GPU occupancy was not read. `pmset -g therm` is the only temperature signal available without root, and it reported no warning after the 1453 MB/s sample.

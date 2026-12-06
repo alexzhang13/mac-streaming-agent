@@ -16,7 +16,7 @@ SRC = """
   mpp::tensor_ops::matmul2d<desc, metal::execution_simdgroup> op;
   auto ca = op.template get_left_input_cooperative_tensor<half, half, float>();
   auto cb = op.template get_right_input_cooperative_tensor<half, half, float>();
-  auto cc = op.template get_destination_cooperative_tensor<decltype(ca), decltype(cb), float>();
+  auto cc = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(ca)>, metal::remove_addrspace_t<decltype(cb)>, float>();
   for (short i = 0; i < 2; i++) for (short j = 0; j < 4; j++) {
     short r = fm + i * 8, c = fn + j;
     ca[i*4+j] = A[r*16 + c];

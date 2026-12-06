@@ -8,7 +8,7 @@ def src(at, bt, ct, m, n, k):
   mpp::tensor_ops::matmul2d<desc, metal::execution_simdgroup> op;
   auto ca = op.template get_left_input_cooperative_tensor<{at}, {bt}, {ct}>();
   auto cb = op.template get_right_input_cooperative_tensor<{at}, {bt}, {ct}>();
-  auto cc = op.template get_destination_cooperative_tensor<decltype(ca), decltype(cb), {ct}>();
+  auto cc = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(ca)>, metal::remove_addrspace_t<decltype(cb)>, {ct}>();
   const uint lane = thread_index_in_simdgroup;
   #pragma unroll
   for (ushort i = 0; i < ca.get_capacity(); i++) ca[i] = {at}((lane + i) & 3);

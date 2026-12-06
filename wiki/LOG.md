@@ -649,3 +649,49 @@ GPU returned by the eval session (its matrix finished). Steps, all measured on t
 - Wrote interim Results for MT-Eval (all 5 conditions) and MAB (3-competency macro AR/CR/TTL, with paired bootstrap) into `experiments/longhorizon-ext-benchmarks.md`. OOLONG and 3 DetectiveQA cells are still TODO.
 - Fixed `paper_report._load_ext`: the DetectiveQA merge had been inserted into `_load` (the main-paper loader), where it did nothing.
 
+
+## [2026-12-05] decide | calibrated 3-bit model declined
+
+- **Decision:** the user declined the calibrated 3-bit download (user, 2026-12-05). It was the last route left that could raise 16K decode, at about +20%, and it would have changed outputs.
+- **Outcome:** with every output-preserving route already measured and rejected, kernel optimization at 16K is closed. The production kernels stay as recorded in `experiments/m5-nax-kernels.md`.
+
+## 2026-12-05: ext benchmarks, TODO document before restart
+- New goal from the user: resume the runs, add τ²-bench airline (5-condition ablation vs ReAct; local Qwen user simulator, as the user chose), and track machine telemetry over the runs.
+- Added `experiments/benchmarks/streaming_suite/sysmon.py`, a JSONL telemetry logger over `SensorMonitor`. It was tested; 9 samples are in `paper2/sysmon/ext_v3.jsonl`, and the Mac was on battery with 22.9/32 GiB used.
+- Briefly resumed the matrix, then stopped everything for the user's restart. Deleted the interrupted `mab_lru/no_repl` cell.
+- New page `experiments/ext-benchmarks-TODO.md`: the exact state, the pre-resume checks, commands, the τ²-airline adapter design (not built) and the telemetry/report TODOs. Linked it from ENTRY and from the ext page.
+
+
+## 2026-12-05: ext benchmarks resumed, τ²-airline added, macOS 27.2.1 breakage
+- **Telemetry:** `sysmon.py` started at 20:20 EST and writes `paper2/sysmon/ext_v4.jsonl` for the whole campaign, on AC power.
+- **macOS 27.2.1** (installed during the restart) broke two things:
+  - **The NAX prefill kernels stopped compiling.** Fixed with `metal::remove_addrspace_t` in `core/harness/ring_prefill.py` and `experiments/m5_kernels/*`; tests pass. → `experiments/m5-nax-kernels.md`.
+  - **IOReport Energy Model counters froze**, so GPU and CPU watts read 0. → `experiments/pressure-axes.md`.
+- **DetectiveQA rerun (`mab_lru`), all 5 conditions done:** ReAct-FC 0.80, +Ring 0.80, +Ring+Mem 0.75, TinyJarvis 0.75, TJ−Ring 0.70.
+- **τ²-bench airline adapter:**
+  - Code: `tau2_server.py` (τ²'s own env and evaluator in τ²'s venv; COMMUNICATE scored by substring), `airline_bench.py` (5 sessions × 10 customers, policy fed once, 3K tokens of filler, local Qwen user simulator), `RecordingAgent.extra_tools`, and wiring in `run_suite` / `paper_matrix` / `paper_report`.
+  - Validated: gold replay scores 50/50, the do-nothing floor is 23/50, and 2 tests were added.
+  - Smoke test on 4 tasks: ReAct-FC 3/4, TinyJarvis 3/4.
+- **Report:** `paper_report` gained a telemetry table and `fig33_ext_telemetry.png`.
+- **Running:** the matrix `--benches tau2,oolong`.
+
+## 2026-12-06: ext benchmarks done (OOLONG, MT-Eval, MAB, τ²-airline) with telemetry
+- **Runs:** all 5 conditions done on all 4 benchmarks.
+  - The τ²-airline baseline was stopped once at task 15 and rerun with τ²'s max_steps=100 / max_errors=10 accounting (`airline_bench.py`).
+  - Campaign telemetry: 18.8 h, 13,375 samples in `paper2/sysmon/ext_v4.jsonl`.
+- **Results (pass^1 or score, conditions in order ReAct-FC / +Ring / +Ring+Mem / TinyJarvis / TJ−Ring):**
+  - τ²: 0.44 / 0.26 / 0.44 / 0.28 / 0.40.
+  - OOLONG: 0.276 / 0.343 / 0.279 / 0.231 / 0.336.
+  - MAB 4-competency macro: 0.713 / 0.538 / 0.516 / 0.544 / 0.683.
+- **Ablation:**
+  - Ring-KV costs 0.08–0.18 on 3 of 4 benchmarks.
+  - Memory recovers all of it on τ² (+0.18, p=0.006) but nothing elsewhere.
+  - The REPL costs 0.16 on τ² (p<0.001).
+  - At full context the tools are free (TJ−Ring ties the baseline everywhere).
+- **Pages:**
+  - `experiments/longhorizon-ext-benchmarks.md`: final Results, component ablation, cost, telemetry and analysis; status done.
+  - `experiments/ext-benchmarks-TODO.md`: closed.
+  - `ENTRY.md`: updated.
+  - New LaTeX section `report/sections/04c_ext_benchmarks.tex`, `\input` in `main.tex`. Not compiled, because no LaTeX toolchain is installed.
+- **Figures:** `report/figures/fig30–33` (fig33 = telemetry timeline).
+- **Correction:** the Setup's macOS line now notes that the 2026-12-05/06 runs were on 27.2.1.

@@ -376,7 +376,8 @@ BENCH_TITLE = {
     "vending": ("Vending-Bench", "net worth after 30 days"),
     "oolong": ("OOLONG-synth", "aggregation score"),
     "mteval": ("MT-Eval", "recollection accuracy"),
-    "mab": ("MemoryAgentBench", "accuracy (macro over AR/CR/TTL/LRU)"),
+    "mab": ("MemoryAgentBench", "macro accuracy"),
+    "tau2": ("τ²-bench airline", "pass^1 reward"),
 }
 
 
@@ -563,11 +564,11 @@ def fig_quality(runs: dict, stats: dict, path: Path, specs=None,
                       ("proagent", "pro_f1", 1, "200 checkpoints · 95% bootstrap CI · higher is better", "pro_ci"),
                       ("vending", "vend_nw", 1, "bar = mean, dots = 3 seeds · higher is better", None)]
     present = [c for c in CONDS if any(c in runs.get(sp[0], {}) for sp in specs)]
-    W, H = 13.2, 6.1
+    W, H = 13.2 * max(1.0, len(specs) / 3), 6.1
     fig = _canvas(plt, W, H)
     _header(fig, title, subtitle)
     _cond_key(fig, present, y_in=H - 2.0)
-    pw, gap, x0 = (W - 0.6 - 2 * 0.22) / 3, 0.22, 0.3
+    pw, gap, x0 = (W - 0.6 - (len(specs) - 1) * 0.22) / len(specs), 0.22, 0.3
     for k, (bench, key, scale, sub, ci_key) in enumerate(specs):
         ax = _panel(fig, x0 + k * (pw + gap), 0.42, pw, H - 2.67, f"{BENCH_TITLE[bench][0]} · {BENCH_TITLE[bench][1]}", sub,
                     pad=(0.55, 0.62, 0.42, 0.78))
@@ -761,7 +762,7 @@ def fig_sweep(sweep: dict, path: Path) -> None:
 
 # ----------------------------------------------------------------------------- external benchmarks (paper2)
 
-EXT_BENCHES = ("oolong", "mteval", "mab")
+EXT_BENCHES = ("oolong", "mteval", "mab", "tau2")
 
 
 def _load_ext(phase: str) -> dict[str, dict[str, Any]]:
@@ -796,12 +797,14 @@ def ext_units(bench: str, data: dict) -> dict[str, tuple[str, float]]:
     """Per-question (group, score) keyed by a stable id shared across conditions."""
     out = {}
     for r in data["samples"]:
-        if r.get("score") is None:
+        if r.get("score") is None and r.get("reward") is None:
             continue
         if bench == "oolong":
             out[f"{r['unit']}|{r['id']}"] = (r["task_group"], float(r["score"]))
         elif bench == "mteval":
             out[f"{r['task']}|{r['dialogue']}|{r['turn']}"] = (r["task"], float(r["score"]))
+        elif bench == "tau2":
+            out[str(r["task_id"])] = ("trivial" if r.get("trivial") else "non-trivial", float(r["reward"]))
         else:
             out[f"{r['unit']}|{r['q']}"] = (r["kind"], float(r["score"]))
     return out
@@ -836,8 +839,8 @@ def build_ext(runs: dict) -> tuple[str, dict]:
     stats: dict[str, Any] = {"quality": defaultdict(dict), "paired": defaultdict(dict), "groups": defaultdict(dict),
                              "efficiency": defaultdict(dict)}
     md = ["## External multi-turn benchmarks (paper2)", "",
-          "| Condition | OOLONG-synth (score) | MT-Eval recollection (acc) | MemoryAgentBench (macro acc) |",
-          "|---|---:|---:|---:|"]
+          "| Condition | OOLONG-synth (score) | MT-Eval recollection (acc) | MemoryAgentBench (macro acc) | τ²-airline (pass^1) |",
+          "|---|---:|---:|---:|---:|"]
     units = {b: {c: ext_units(b, r["data"]) for c, r in runs.get(b, {}).items()} for b in EXT_BENCHES}
     for c in CONDS:
         cells = []
@@ -854,7 +857,7 @@ def build_ext(runs: dict) -> tuple[str, dict]:
         if any(x != "—" for x in cells):
             md.append(f"| {LABEL[c]} | " + " | ".join(cells) + " |")
     md += ["", "Paired differences (bootstrap over shared questions, 2,000 resamples):", "",
-           "| Comparison | OOLONG | MT-Eval | MAB |", "|---|---:|---:|---:|"]
+           "| Comparison | OOLONG | MT-Eval | MAB | τ²-airline |", "|---|---:|---:|---:|---:|"]
     pairs = [("react_unbounded", c) for c in CONDS[1:]] + [("full_unbounded", "full")]
     for a, b_ in pairs:
         cells = []
@@ -885,6 +888,15 @@ def build_ext(runs: dict) -> tuple[str, dict]:
                     g["turns 1-4"] = statistics.fmean(early)
                 if late:
                     g["turns 5-9"] = statistics.fmean(late)
+            if b == "tau2":  # policy still in a 16K window (customers 1-3) vs later; real vs do-nothing tasks
+                sm = r["data"]["samples"]
+                g = {"cust. 1-3": statistics.fmean(x["reward"] for x in sm if x["position"] < 3),
+                     "cust. 4-10": statistics.fmean(x["reward"] for x in sm if x["position"] >= 3),
+                     "non-trivial": statistics.fmean([x["reward"] for x in sm if not x.get("trivial")] or [0.0]),
+                     "trivial": statistics.fmean([x["reward"] for x in sm if x.get("trivial")] or [0.0]),
+                     "DB only": r["data"].get("db_score"),
+                     "domain calls": float(r["data"].get("domain_tool_calls", 0)),
+                     "memory calls": float(r["data"].get("memory_tool_calls", 0))}
             stats["groups"][b][c] = g
             keys = keys or list(g)
             rows.append((c, g))
@@ -920,12 +932,21 @@ def fig_ext_groups(runs: dict, stats: dict, path: Path) -> None:
     W, H = 13.2, 6.1
     fig = _canvas(plt, W, H)
     _header(fig, "Where the differences come from",
-            "OOLONG by question family, MT-Eval before and after the turn-1 instruction leaves a 16K window, MemoryAgentBench by competency.")
+            "OOLONG by question family, MT-Eval before/after the turn-1 instruction leaves a 16K window, MAB by competency, τ² by customer position.")
     _cond_key(fig, present, y_in=H - 2.0)
-    pw, gap, x0 = (W - 0.6 - 2 * 0.22) / 3, 0.22, 0.3
     spec = [("oolong", ["counting", "user", "timeline"], "score per question family"),
-            ("mteval", ["turns 1-4", "turns 5-9"], "accuracy; turns 5-9 come after >16K tokens of activity"),
-            ("mab", ["AR", "CR", "TTL", "LRU"], "accuracy per competency")]
+            ("mteval", ["turns 1-4", "turns 5-9"], "accuracy; turns 5-9 after >16K tokens of activity"),
+            ("mab", ["AR", "CR", "TTL", "LRU"], "accuracy per competency"),
+            ("tau2", ["cust. 1-3", "cust. 4-10", "non-trivial"], "reward; policy leaves a 16K window after ~3")]
+    spec = [sp for sp in spec if runs.get(sp[0])]
+    if len(spec) > 3:
+        plt.close(fig)
+        W = 13.2 * len(spec) / 3
+        fig = _canvas(plt, W, H)
+        _header(fig, "Where the differences come from",
+                "OOLONG by question family, MT-Eval before/after the turn-1 instruction leaves a 16K window, MAB by competency, τ² by customer position.")
+        _cond_key(fig, present, y_in=H - 2.0)
+    pw, gap, x0 = (W - 0.6 - (len(spec) - 1) * 0.22) / len(spec), 0.22, 0.3
     for k, (b, groups, sub) in enumerate(spec):
         ax = _panel(fig, x0 + k * (pw + gap), 0.42, pw, H - 2.67, BENCH_TITLE[b][0], sub, pad=(0.5, 0.25, 0.42, 0.78))
         gs = [g for g in groups if any(g in stats["groups"].get(b, {}).get(c, {}) for c in present)]
@@ -951,9 +972,156 @@ def fig_ext_groups(runs: dict, stats: dict, path: Path) -> None:
     plt.close(fig)
 
 
+# ----------------------------------------------------------------------------- machine telemetry (sysmon.py)
+
+def load_telemetry(paths: list[Path]) -> list[dict[str, Any]]:
+    rows = []
+    for p in paths:
+        for ln in p.read_text().splitlines():
+            try:
+                rows.append(json.loads(ln))
+            except json.JSONDecodeError:
+                pass
+    rows.sort(key=lambda r: r["ts"])
+    return rows
+
+
+def _cell_spans(tele: list[dict]) -> list[tuple[str, int, int]]:
+    """(cell, first index, last index) of contiguous samples where a run_suite process ran that cell."""
+    spans: list[tuple[str, int, int]] = []
+    for i, r in enumerate(tele):
+        c = r.get("cell") if r.get("suite_pid") else None
+        if c is None:
+            continue
+        if spans and spans[-1][0] == c and i - spans[-1][2] <= 3:
+            spans[-1] = (c, spans[-1][1], i)
+        else:
+            spans.append((c, i, i))
+    return spans
+
+
+def telemetry_table(tele: list[dict], runs: dict) -> tuple[str, dict]:
+    """Per-cell machine state: thermals, fans, power, energy, memory, swap, battery (sysmon.py samples)."""
+    def units(cell: str) -> int | None:
+        _, bench, cond = cell.split("/")
+        r = runs.get({"mab_lru": "mab"}.get(bench, bench), {}).get(cond)
+        if not r:
+            return None
+        if bench == "mab_lru":
+            return sum(1 for s in r["data"]["samples"] if s.get("source") == "detective_qa")
+        return len(r["data"].get("samples", []))
+
+    out: dict[str, Any] = {}
+    md = ["## Machine telemetry per cell (sysmon.py, 5 s samples; whole machine unless noted)", "",
+          "System power is AppleSMC PSTR (whole machine incl. display); energy = ∫ system power dt. GPU watts are not "
+          "reported: since macOS 27.2.1 the IOReport Energy Model counters no longer advance for this reader.", "",
+          "| Cell | Wall | Die °C mean / max | Fan % max | System W mean | GPU active % mean | Energy | Energy / unit | "
+          "Mem used max | run_suite footprint max | Swap Δ | On battery |",
+          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
+    spans = _cell_spans(tele)
+    for k, (cell, i0, i1) in enumerate(spans):
+        seg = tele[i0:i1 + 1]
+        superseded = any(c == cell for c, _, _ in spans[k + 1:])  # stopped and rerun later
+        if len(seg) < 2:
+            continue
+        wall = seg[-1]["ts"] - seg[0]["ts"]
+        energy_wh = sum((b["ts"] - a["ts"]) * (a.get("system_power_w") or 0.0) for a, b in zip(seg, seg[1:])) / 3600
+        f = lambda k: [x.get(k) for x in seg if x.get(k) is not None]  # noqa: E731
+        n = units(cell)
+        st = {"wall_s": wall, "samples": len(seg),
+              "die_mean": statistics.fmean(f("die_temp_c") or [0]), "die_max": max(f("die_temp_c") or [0]),
+              "fan_max": max(f("fan_pct") or [0]), "sys_w_mean": statistics.fmean(f("system_power_w") or [0]),
+              "gpu_active_mean": statistics.fmean(f("gpu_active_pct") or [0]), "energy_wh": energy_wh,
+              "energy_wh_per_unit": energy_wh / n if n else None, "units": n,
+              "mem_used_max": max(f("mem_used_gib") or [0]), "footprint_max_gib": max(f("agent_footprint_mb") or [0]) / 1024,
+              "swap_delta_gib": (f("swap_used_gib") or [0])[-1] - (f("swap_used_gib") or [0])[0],
+              "battery_min": sum(b["ts"] - a["ts"] for a, b in zip(seg, seg[1:]) if a.get("on_battery")) / 60,
+              "superseded": superseded}
+        out[f"{cell}@{int(seg[0]['ts'])}"] = st
+        md.append(f"| {cell}{' (superseded, rerun)' if superseded else ''} | {wall / 60:.0f} min | {st['die_mean']:.0f} / {st['die_max']:.0f} | {st['fan_max']:.0f} | "
+                  f"{st['sys_w_mean']:.1f} | {st['gpu_active_mean']:.0f} | {energy_wh:.1f} Wh | "
+                  f"{_n(st['energy_wh_per_unit'], '{:.2f}')} Wh | {st['mem_used_max']:.1f} GiB | "
+                  f"{st['footprint_max_gib']:.1f} GiB | {st['swap_delta_gib']:+.2f} GiB | {f"{st['battery_min']:.0f} min" if st['battery_min'] >= 1 else 'no'} |")
+    return "\n".join(md) + "\n", out
+
+
+def fig_telemetry(tele: list[dict], path: Path) -> None:
+    """Whole-campaign timeline: die temperature + fan, power, memory, with one band per benchmark cell."""
+    plt = _theme()
+    t0 = tele[0]["ts"]
+    hrs = [(r["ts"] - t0) / 3600 for r in tele]
+    W, H = 13.2, 9.4
+    fig = _canvas(plt, W, H)
+    _header(fig, "The Mac during the benchmark campaign",
+            "sysmon.py, 5 s samples shown as a 1-minute rolling median (SMC, IOReport residency, IOHID; no root). Bands = benchmark cells, coloured by condition.")
+    ph, gap = (H - 1.55 - 2 * 0.2) / 3, 0.2
+    panels = [("Thermals", "die temperature (°C, left) and fan speed (% of max, right)"),
+              ("Power", "whole-system power (W, AppleSMC PSTR, left) and GPU active residency (%, right)"),
+              ("Memory", "memory used by all apps, run_suite process footprint, swap (GiB)")]
+    axes = []
+    for k, (title, sub) in enumerate(panels):
+        y = 0.25 + (2 - k) * (ph + gap)
+        axes.append(_panel(fig, 0.3, y, W - 0.6, ph, title, sub, pad=(0.62, 0.62, 0.42, 0.85 if k == 0 else 0.62)))
+    spans = _cell_spans(tele)
+    for ax in axes:
+        ymax = 1.0
+        for cell, i0, i1 in spans:
+            cond = cell.split("/")[-1]
+            ax.axvspan(hrs[i0], hrs[i1], color=COND_STYLE.get(cond, {"color": GRID})["color"], alpha=0.09, lw=0, zorder=0)
+        ax.set_xlim(0, max(hrs) if hrs else 1)
+        del ymax
+    for cell, i0, i1 in spans:
+        if hrs[i1] - hrs[i0] > 0.02 * max(hrs):
+            b_, c_ = cell.split("/")[1:]
+            axes[0].text((hrs[i0] + hrs[i1]) / 2, 1.02, f"{b_.replace('mab_lru', 'DetQA')}\n{SHORT.get(c_, c_)}",
+                         transform=axes[0].get_xaxis_transform(), ha="center", va="bottom", fontsize=5.8, color=INK2,
+                         linespacing=1.0, clip_on=False)
+    def g(k: str, win: int = 12) -> list[float]:  # 1-minute rolling median of the 5 s samples
+        raw = [r.get(k) if r.get(k) is not None else float("nan") for r in tele]
+        out = []
+        for i in range(len(raw)):
+            w = [v for v in raw[max(0, i - win // 2): i + win // 2 + 1] if v == v]
+            out.append(statistics.median(w) if w else float("nan"))
+        return out
+    a0 = axes[0]
+    a0.plot(hrs, g("die_temp_c"), color="#e8590c", lw=1.0, label="die °C")
+    a0.set_ylabel("°C")
+    a0b = a0.twinx()
+    a0b.plot(hrs, g("fan_pct"), color="#257de0", lw=1.0, alpha=0.8, label="fan %")
+    a0b.set_ylim(0, 105)
+    a0b.set_ylabel("fan %")
+    a0b.grid(False)
+    a0.set_ylim(30, 105)
+    a0.legend(loc="lower left", fontsize=7.5, ncol=2, handles=a0.get_lines() + a0b.get_lines(), framealpha=0.9, frameon=True)
+    a1 = axes[1]
+    a1.plot(hrs, g("system_power_w"), color=INK, lw=0.9, label="system W")
+    a1.set_ylim(bottom=0)
+    a1.set_ylabel("W")
+    a1b = a1.twinx()
+    a1b.plot(hrs, g("gpu_active_pct"), color="#00b894", lw=0.8, alpha=0.75, label="GPU active %")
+    a1b.set_ylim(0, 105)
+    a1b.grid(False)
+    a1.legend(loc="lower left", fontsize=7.5, ncol=2, handles=a1.get_lines() + a1b.get_lines(), framealpha=0.9, frameon=True)
+    a2 = axes[2]
+    a2.plot(hrs, g("mem_used_gib"), color=INK, lw=1.0, label="memory used (all apps)")
+    a2.plot(hrs, [(r.get("agent_footprint_mb") or 0) / 1024 if r.get("suite_pid") else float("nan") for r in tele],
+            color="#f2a600", lw=1.2, label="run_suite footprint")
+    a2.plot(hrs, g("swap_used_gib"), color="#ec4647", lw=1.0, label="swap used")
+    a2.axhline(tele[0].get("mem_total_gib") or 32, color=INK3, lw=0.8, ls=(0, (3, 3)))
+    a2.set_ylim(0, (tele[0].get("mem_total_gib") or 32) * 1.05)
+    a2.legend(loc="upper right", fontsize=7.5, ncol=3, framealpha=0.9, frameon=True)
+    a2.set_xlabel("hours since the campaign started")
+    fig.savefig(path)
+    plt.close(fig)
+
+
 def main_ext(phase: str, figdir: Path, no_figs: bool) -> None:
     runs = _load_ext(phase)
     md, stats = build_ext(runs)
+    tele = load_telemetry(sorted((RESULTS.parent / "paper2" / "sysmon").glob("ext_v4*.jsonl")))
+    if tele:
+        tmd, stats["telemetry"] = telemetry_table(tele, runs)
+        md += "\n" + tmd
     out = RESULTS.parent / "paper2" / phase / "report"
     out.mkdir(parents=True, exist_ok=True)
     (out / "tables.md").write_text(md)
@@ -967,15 +1135,19 @@ def main_ext(phase: str, figdir: Path, no_figs: bool) -> None:
     figdir.mkdir(parents=True, exist_ok=True)
     q = stats["quality"]
     n = {b: max((q[c].get(f"{b}_n", 0) for c in q), default=0) for b in EXT_BENCHES}
-    specs = [("oolong", "oolong", 1, f"{n['oolong']} questions · 95% bootstrap CI · higher is better", "oolong_ci"),
-             ("mteval", "mteval", 100, f"{n['mteval']} scored turns · 95% CI · higher is better", "mteval_ci"),
-             ("mab", "mab", 100, f"{n['mab']} questions · macro over competencies · 95% CI", "mab_ci")]
+    specs = [("oolong", "oolong", 1, f"{n['oolong']} questions · 95% bootstrap CI", "oolong_ci"),
+             ("mteval", "mteval", 100, f"{n['mteval']} scored turns · 95% CI", "mteval_ci"),
+             ("mab", "mab", 100, f"{n['mab']} questions · macro · 95% CI", "mab_ci"),
+             ("tau2", "tau2", 1, f"{n['tau2']} tasks · do-nothing floor 0.46 · 95% CI", "tau2_ci")]
+    specs = [sp for sp in specs if runs.get(sp[0])]
     fig_quality(runs, {"quality": q}, figdir / "fig30_ext_quality.png", specs=specs,
-                title="Three more long-horizon benchmarks, fed to TinyJarvis in increments",
-                subtitle="OOLONG-synth, MT-Eval (with 3K tokens of desktop activity between turns) and MemoryAgentBench. "
+                title="External long-horizon benchmarks, fed to TinyJarvis in increments",
+                subtitle="OOLONG-synth, MT-Eval and τ²-airline (3K tokens of desktop activity between turns/customers), MemoryAgentBench. "
                          "Qwen3.5-4B (4-bit MLX), Apple M5.")
     fig_ext_groups(runs, stats, figdir / "fig31_ext_groups.png")
     fig_memory_time(runs, figdir / "fig32_ext_inrun_memory_decode.png", bench_order=EXT_BENCHES)
+    if tele:
+        fig_telemetry(tele, figdir / "fig33_ext_telemetry.png")
     print(f"figures -> {figdir}")
 
 

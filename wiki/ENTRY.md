@@ -70,7 +70,8 @@ The wiki is organized around the design areas of the system, because that is how
 - [Simulated computer-use demo](experiments/cu-demo.md): Jarvis research agent on a simulated Notion + offline browser + sandboxed terminal via Prime Inference; fact-check and reviewer guards, RAM/traffic per step, refinement history, video and notes.
 - [Jarvis demo notes](experiments/cu-demo-notes.md): every note the agent wrote in the final 10-cycle demo run (verbatim), with the reviewer's verdicts and known weaknesses.
 - [Long-horizon ablation vs full-context ReAct](experiments/longhorizon-ablation.md): paper analysis on the M5. 5 conditions (full-context ReAct baseline, +Ring-KV, +Memory, TinyJarvis, TinyJarvis without Ring-KV) on EMemBench, ProAgentBench and Vending-Bench, with paired-bootstrap statistics, plus a fair memory/decode profile (in-run and a controlled 6-config context sweep to 132K).
-- [External multi-turn benchmarks](experiments/longhorizon-ext-benchmarks.md): OOLONG-synth, MT-Eval recollection (with desktop activity between turns) and MemoryAgentBench, streamed into TinyJarvis in increments under the same 5 conditions. **Paused, TODO:** OOLONG ×5 and 3 DetectiveQA cells.
+- [External multi-turn benchmarks](experiments/longhorizon-ext-benchmarks.md): OOLONG-synth, MT-Eval recollection, MemoryAgentBench and τ²-bench airline. They are streamed into TinyJarvis in increments under the same 5 conditions, with a component ablation and per-cell machine telemetry (thermals, fans, power, memory, swap). **Done 2026-12-06.**
+- [TODO: external benchmarks](experiments/ext-benchmarks-TODO.md): closed 2026-12-06. It is kept as the record of the resume plan and the τ² adapter design.
 
 ### Report
 

@@ -11,7 +11,7 @@ def body(nacc, pad):
   float junk[{pad}];
   for (short i = 0; i < {pad}; i++) junk[i] = dummy[(lane + i) & 0];
   float acc = 0;
-  {"".join(f"auto c{j} = op.template get_destination_cooperative_tensor<decltype(ca), decltype(cb), float>(); for (short i = 0; i < 16; i++) c{j}[i] = 0;" for j in range(nacc))}
+  {"".join(f"auto c{j} = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(ca)>, metal::remove_addrspace_t<decltype(cb)>, float>(); for (short i = 0; i < 16; i++) c{j}[i] = 0;" for j in range(nacc))}
   for (int it = 0; it < ITERS; it++) {{
     {"".join(f"op.run(ca, cb, c{j});" for j in range(nacc))}
     #pragma unroll

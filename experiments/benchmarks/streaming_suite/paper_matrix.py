@@ -45,7 +45,9 @@ PHASES = {
             "mab": ["--q-per-unit", "15"],
             # DetectiveQA re-run with the final-answer fallback + stricter option parsing (2026-12-02);
             # paper_report merges it over the detective_qa rows of `mab`
-            "mab_lru": ["--mab-sources", "detective_qa"]},
+            "mab_lru": ["--mab-sources", "detective_qa"],
+            # τ²-bench airline, 50 base tasks as 5 sessions x 10 customers, 3K tokens of desktop activity between
+            "tau2": ["--tau2-per-session", "10", "--tau2-gap", "3000"]},
 }
 BENCH_ALIAS = {"mab_lru": "mab"}
 PHASE_ROOT = {"ext": "paper2"}  # results/streaming_suite/<root>/<phase>/<bench>/<cond>

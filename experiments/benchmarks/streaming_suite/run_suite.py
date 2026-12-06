@@ -233,6 +233,21 @@ def cmd_eval(args: argparse.Namespace) -> None:
                     print(f"[{name}] ({args.ablation}) score={res['score']} groups="
                           f"{ {k: v.get('acc', v.get('score')) for k, v in (res.get('by_group') or res.get('by_task') or {}).items()} } "
                           f"PeakRAM={peak_gib}GiB ({time.perf_counter() - t0:.2f}s)", flush=True)
+                elif name == "tau2":
+                    from experiments.benchmarks.streaming_suite.airline_bench import evaluate_tau2
+
+                    res = evaluate_tau2(work_dir=tmp / name, mode=args.mode, per_session=args.tau2_per_session,
+                                        max_tasks=args.max_tasks, gap_tokens=args.tau2_gap, with_repl=with_repl,
+                                        with_memory_tools=with_memory_tools, unbounded_kv=unbounded_kv,
+                                        budget=args.budget, kv_mode=args.kv_mode, memory_cap_mb=args.memory_cap_mb,
+                                        llm=shared_llm)
+                    (out_dir / f"{name}.json").write_text(json.dumps(res, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+                    summary["results"][name] = {k: v for k, v in res.items() if k not in ("samples", "unit_stats")}
+                    summary["results"][name]["elapsed_s"] = round(time.perf_counter() - t0, 2)
+                    peak_gib = round(res.get("memory_summary", {}).get("peak_active_unified_mb", 0.0) / 1024.0, 2)
+                    print(f"[tau2] ({args.ablation}) score={res['score']} db={res['db_score']} "
+                          f"groups={ {k: v['score'] for k, v in res['by_group'].items()} } "
+                          f"PeakRAM={peak_gib}GiB ({time.perf_counter() - t0:.2f}s)", flush=True)
                 elif name == "vending":
                     seeds = [int(x) for x in args.vending_seeds.split(",")] if args.vending_seeds else ([42, 43, 44] if args.mode == "mock" else [42])
                     ep_results = [
@@ -299,7 +314,7 @@ def main() -> None:
     p_fetch.set_defaults(func=cmd_fetch)
 
     p_eval = sub.add_parser("eval", help="Evaluate mock/heuristic or real TinyJarvisAgent on the suite.")
-    p_eval.add_argument("--bench", choices=("proagent", "emem", "vending", "oolong", "mteval", "mab", "all"), default="all")
+    p_eval.add_argument("--bench", choices=("proagent", "emem", "vending", "oolong", "mteval", "mab", "tau2", "all"), default="all")
     p_eval.add_argument("--oolong-lengths", type=str, default="32768,65536")
     p_eval.add_argument("--oolong-datasets", type=str, default="", help="comma-separated OOLONG-synth source datasets (default all 7)")
     p_eval.add_argument("--q-per-unit", type=int, default=None, help="cap questions per OOLONG window / MAB context")
@@ -307,6 +322,8 @@ def main() -> None:
     p_eval.add_argument("--mteval-tasks", type=str, default="cls,global-inst")
     p_eval.add_argument("--max-dialogues", type=int, default=None)
     p_eval.add_argument("--mab-sources", type=str, default="")
+    p_eval.add_argument("--tau2-per-session", type=int, default=10, help="τ²-airline customers per agent session")
+    p_eval.add_argument("--tau2-gap", type=int, default=3000, help="tokens of desktop activity between τ² customers")
     p_eval.add_argument("--mode", choices=("mock", "llm"), default="mock")
     p_eval.add_argument("--ablation", choices=("react_unbounded", "kv_only", "no_repl", "full", "full_unbounded"), default="full")
     p_eval.add_argument("--model", type=str, default="mlx-community/Qwen3.5-4B-MLX-4bit")

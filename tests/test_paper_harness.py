@@ -48,3 +48,38 @@ def test_multiturn_scorers():
     assert _cls_score("medicine", "Medicine.") == 1
     parts = _split("a" * 2500 + "\nshort line")
     assert all(len(p) <= 950 for p in parts) and "".join(parts).replace("\n", "").count("a") == 2500
+
+
+def test_tau2_server_scores_gold_and_empty():
+    """τ²-airline via τ²'s own evaluator: gold actions (args as text, as the model writes them) score 1; an empty
+    conversation fails tasks that need a DB change. Skipped when tau2-bench is not installed."""
+    import json
+
+    import pytest
+
+    from experiments.benchmarks.streaming_suite.airline_bench import TAU2_DIR, Tau2Env
+
+    if not (TAU2_DIR / ".venv" / "bin" / "python").is_file():
+        pytest.skip("tau2-bench not installed")
+    tasks = {t["id"]: t for t in json.loads((TAU2_DIR / "data/tau2/domains/airline/tasks.json").read_text())}
+    env = Tau2Env()
+    try:
+        writes = {"book_reservation", "cancel_reservation", "update_reservation_flights", "update_reservation_baggages"}
+        task = next(t for t in tasks.values() if {a["name"] for a in t["evaluation_criteria"]["actions"] or []} & writes)
+        env(cmd="reset", task_id=task["id"])
+        assert env(cmd="evaluate", termination="user_stop")["db"] == 0.0
+        assert env(cmd="evaluate", termination="max_steps")["reward"] == 0.0
+        for a in task["evaluation_criteria"]["actions"]:
+            env(cmd="tool", name=a["name"], arguments={k: v if isinstance(v, str) else json.dumps(v)
+                                                       for k, v in a["arguments"].items()})
+        env(cmd="say", role="assistant", content=" ".join(task["evaluation_criteria"].get("communicate_info") or []))
+        assert env(cmd="evaluate", termination="user_stop")["reward"] == 1.0
+    finally:
+        env.close()
+
+
+def test_tau2_ext_units():
+    from experiments.benchmarks.streaming_suite.paper_report import ext_units
+
+    data = {"samples": [{"task_id": "0", "trivial": True, "reward": 1.0}, {"task_id": "7", "trivial": False, "reward": 0.0}]}
+    assert ext_units("tau2", data) == {"0": ("trivial", 1.0), "7": ("non-trivial", 0.0)}

@@ -48,7 +48,7 @@ METAL_FUNC void nax_mma_b(thread float (&c0)[8], thread float (&c1)[8],
   mpp::tensor_ops::matmul2d<desc, metal::execution_simdgroup> op;
   auto ca = op.template get_left_input_cooperative_tensor<half, BT, float>();
   auto cb = op.template get_right_input_cooperative_tensor<half, BT, float>();
-  auto cc = op.template get_destination_cooperative_tensor<decltype(ca), decltype(cb), float>();
+  auto cc = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(ca)>, metal::remove_addrspace_t<decltype(cb)>, float>();
   #pragma unroll
   for (short i = 0; i < 8; i++) { ca[i] = a[i]; cb[i] = b0[i]; cb[8 + i] = b1[i]; cc[i] = c0[i]; cc[8 + i] = c1[i]; }
   op.run(ca, cb, cc);
@@ -67,7 +67,7 @@ METAL_FUNC void nax_mma_g(thread float (&c0)[8], thread float (&c1)[8],
   mpp::tensor_ops::matmul2d<desc, metal::execution_simdgroup> op;
   auto ca = op.template get_left_input_cooperative_tensor<AT, BT, float>();
   auto cb = op.template get_right_input_cooperative_tensor<AT, BT, float>();
-  auto cc = op.template get_destination_cooperative_tensor<decltype(ca), decltype(cb), float>();
+  auto cc = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(ca)>, metal::remove_addrspace_t<decltype(cb)>, float>();
   #pragma unroll
   for (short i = 0; i < 8; i++) { ca[i] = a[i]; cb[i] = b0[i]; cb[8 + i] = b1[i]; cc[i] = c0[i]; cc[8 + i] = c1[i]; }
   op.run(ca, cb, cc);

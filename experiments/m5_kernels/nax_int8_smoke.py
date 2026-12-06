@@ -12,7 +12,7 @@ def src(tb, rt):
   mpp::tensor_ops::matmul2d<desc, metal::execution_simdgroup> op;
   auto ca = op.template get_left_input_cooperative_tensor<half, {rt}, float>();
   auto cb = op.template get_right_input_cooperative_tensor<half, {rt}, float>();
-  auto cc = op.template get_destination_cooperative_tensor<decltype(ca), decltype(cb), float>();
+  auto cc = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(ca)>, metal::remove_addrspace_t<decltype(cb)>, float>();
   if (lane == 0) cap[0] = cb.get_capacity();
   for (short i = 0; i < 2; i++) for (short j = 0; j < 4; j++) {{
     short r = fm + i * 8, c = fn + j;

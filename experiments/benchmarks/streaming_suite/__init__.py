@@ -841,6 +841,10 @@ class RecordingAgent(TinyJarvisAgent):
         self.with_memory_tools = bool(with_memory_tools)
         self.unbounded_kv = bool(unbounded_kv)
         self._kv_only_stream_ready = False
+        # Benchmark-domain tool schemas (e.g. τ²-airline) added to the stream's tools in EVERY condition;
+        # set before the model loads. Their calls are dispatched by whoever wraps `self.tools.run`.
+        self.extra_tools: list[dict[str, Any]] = []
+        self._extra_tools_ready = False
         self.feed_timing: list[list[float]] = []
         self._timing_t0 = time.perf_counter()
         super().__init__(*args, **kwargs)
@@ -860,6 +864,36 @@ class RecordingAgent(TinyJarvisAgent):
     def _ensure_llm_loaded(self) -> None:
         super()._ensure_llm_loaded()
         if (
+            self.extra_tools
+            and not self.unbounded_kv
+            and self.with_memory_tools
+            and self._model_loaded
+            and self._stream is not None
+            and not self._extra_tools_ready
+        ):
+            # Ring-KV TinyJarvis stream: rebuild it exactly as the base class does, plus the domain tools.
+            from core.agent.tools import tools_for
+            from core.harness.streaming import StreamingLLM
+            from core.prompts import load_prompt
+
+            layout = load_prompt("memory_layout").partition("\n\n")[2]
+            prompt = load_prompt("agent").replace("{memory_layout}", layout)
+            has_vision = self.with_vision and getattr(self._model, "vision_tower", None) is not None
+            self._stream = StreamingLLM(
+                self._model,
+                self._tokenizer,
+                prompt,
+                budget=self.budget,
+                tools=tools_for(with_vision=has_vision, with_repl=self.with_repl) + self.extra_tools,
+                vision=getattr(self._model, "vision_tower", None) if has_vision else None,
+                vision_max_pixels=self.vision_max_pixels,
+                kv_mode=self.kv_mode,
+                sampler=self.sampler,
+            )
+            self._stream.pace = self._pace
+            self._extra_tools_ready = True
+            return
+        if (
             self.unbounded_kv
             and self.with_memory_tools
             and self._model_loaded
@@ -876,7 +910,7 @@ class RecordingAgent(TinyJarvisAgent):
                 self._model,
                 self._tokenizer,
                 prompt,
-                tools=tools_for(with_vision=False, with_repl=self.with_repl),
+                tools=tools_for(with_vision=False, with_repl=self.with_repl) + self.extra_tools,
                 sampler=self.sampler,
             )
             self._stream.pace = self._pace
@@ -898,7 +932,7 @@ class RecordingAgent(TinyJarvisAgent):
                     self._model,
                     self._tokenizer,
                     react_prompt,
-                    tools=None,
+                    tools=self.extra_tools or None,
                     sampler=self.sampler,
                     vision=getattr(self._model, "vision_tower", None) if self.with_vision else None,
                     vision_max_pixels=self.vision_max_pixels,
@@ -919,7 +953,7 @@ class RecordingAgent(TinyJarvisAgent):
                 self._tokenizer,
                 kv_only_prompt,
                 budget=self.budget,
-                tools=None,
+                tools=self.extra_tools or None,
                 vision=getattr(self._model, "vision_tower", None) if self.with_vision else None,
                 vision_max_pixels=self.vision_max_pixels,
                 kv_mode=self.kv_mode,

@@ -268,6 +268,8 @@ The gap (about 5.7 ms) is spread over every component; no single kernel holds it
 - **Why** (`nax_occ.py`, 16×32×16 half × int8): a dependent chain of MMAs reaches 2.8 TFLOPS with 80 threadgroups of 8 simdgroups. It needs 320 threadgroups to reach 13.9, while 4 independent accumulators reach 14.3 already at 80. Copying the accumulator into and out of the cooperative tensor per call costs nothing (`nax_copy_cost` probe, 15.1–15.7 TFLOPS either way).
 - **Consequence:** MMA latency has to be hidden by independent chains or by occupancy, and both cost registers that the 64-register output accumulator already holds. v7 (128-float accumulator), v11 (smaller threadgroups) and v12 (more chains) each hit this wall from a different side. Faster attention at 16K would need a lower-register formulation, for example a two-pass design with S in threadgroup memory. The ingest bound below caps that at about 1.15x.
 
+**Status (2026-12-05):** the user declined the calibrated 3-bit download (user, 2026-12-05). No 16K route remains open, and the kernels below are final for this model and machine.
+
 **Ingest ceiling at 16K (derived 2026-12-02 from `results/ingest_component_q8_L256.json`, no new run).** A 256-token chunk takes 233 ms: MLP 77, GDN 52.4 (projections 34.6), FA 78.3 (projections 10.5), head 2.9.
 - **GEMMs:** 122 ms already run at 14.3–15.0 TFLOPS, against a 16.3 peak.
 - **FA attention core (about 68 ms over 8 layers):** runs at 26–50% of NAX peak, after nine kernel versions. Taking it to 90% of peak would save about 30 ms, which is about 1.15x ingest.
@@ -433,6 +435,15 @@ Units: decode tok/s and 256-token-chunk ingest tok/s.
   - Q4_K_M is not weight-identical to MLX 4-bit (group 64).
   - The MLX ingest numbers are per 3.2K-token turn fed in 256-token chunks; llama.cpp's are one 256-token chunk at that depth.
 - **Figure:** `report/figures/fig29_m5_long_stream.png`.
+
+## macOS 27.2.1 broke the kernel build (found 2026-12-05)
+
+- **Symptom:** after the restart on 2026-12-05, macOS 27.2.1 (build 26B131, installed 20:07 per `softwareupdate --history`) was running. Every Ring-KV q8 cell failed at its first chunk with `Unable to build metal library from source`: `no matching member function for call to 'get_destination_cooperative_tensor'` (in `nax_mma_b`). This was measured in `paper2/ext/mab_lru/{no_repl,full}/run.log` (since deleted when those cells were rerun).
+- **Cause:** our helpers passed `decltype(ca)`, which carries the `thread` address space. The new MetalPerformancePrimitives header's `__is_cooperative_tensor_type_v` check no longer accepts the qualified type.
+- **Fix:** `metal::remove_addrspace_t<decltype(ca)>`, the same spelling MLX 0.32.5 uses in `steel/gemm/nax.h`. It changes only the type, not the code.
+  - Applied to `core/harness/ring_prefill.py` and the 6 probe scripts in `experiments/m5_kernels/`.
+  - `tests/test_ring_prefill.py` passes (20 tests, including the reference comparisons), and so does `tests/test_fused_decode.py`.
+- **Not re-measured:** kernel speed after the OS update.
 
 ## Open questions
 
