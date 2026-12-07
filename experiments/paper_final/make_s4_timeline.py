@@ -30,7 +30,7 @@ MODE_STYLE = {
     "unthrottled": ("unthrottled agent", C["bad"], "-"),
     "react": ("ReAct, unthrottled", C["alt2"], "-"),
     "adaptive_v1": ("adaptive, no GPU accounting", C["alt1"], "-"),
-    "adaptive": ("adaptive (ours)", C["ours"], "-"),
+    "adaptive": ("TinyJarvis (ours)", C["ours"], "-"),
 }
 PHASE = {"idle": ("idle", "#ffffff"), "frames": ("GPU renderer", "#f3e5f5"), "stream": ("memory-bound app", "#e3f2fd"),
          "build": ("compile", "#fff3e0"), "ui": ("UI thread", "#e8f5e9"), "webgl": ("browser (WebGL)", "#f3e5f5"),

@@ -38,16 +38,16 @@ LABEL = {
     "adaptive": "TinyJarvis adaptive",
 }
 SHORT = {
-    "none": "no agent",
-    "loaded_idle": "model loaded, not running",
-    "unthrottled": "agent at full speed",
-    "qos_thread_bg": "full speed, macOS low-priority thread",
-    "darwin_bg": "full speed, macOS background process",
-    "duty:0.05": "fixed pacing, runs 5% of the time",
-    "duty:0.2": "fixed pacing, runs 20% of the time",
-    "naive": "pause whenever GPU or CPU is busy",
-    "adaptive_v1": "our policy without per-app GPU time",
-    "adaptive": "our adaptive policy",
+    "none": "No agent",
+    "loaded_idle": "Agent loaded, idle",
+    "unthrottled": "Agent unthrottled",
+    "qos_thread_bg": "OS priority: background thread",
+    "darwin_bg": "OS priority: background process",
+    "duty:0.05": "Fixed throttle: 5% on",
+    "duty:0.2": "Fixed throttle: 20% on",
+    "naive": "Pause if machine busy",
+    "adaptive_v1": "TinyJarvis, no per-app GPU time",
+    "adaptive": "TinyJarvis (ours)",
 }
 ORDER = ["unthrottled", "qos_thread_bg", "darwin_bg", "loaded_idle", "duty:0.2", "duty:0.05", "naive", "adaptive_v1", "adaptive"]
 FG_TITLE = {
@@ -119,14 +119,14 @@ def main():
 
     # Figure 3: who gets the machine. Rows = ways of running the agent; panels = the user's three programs in their
     # own units, plus the agent's own work. Dashed line: the program alone. Dots: repetitions; bar: mean.
-    ROWS3 = [("none", "no agent", SC["ref"]), ("loaded_idle", "model loaded, not running", "#9e9e9e"),
-             ("unthrottled", "agent at full speed", SC["bad"]),
-             ("qos_thread_bg", "full speed, macOS low-priority thread", "#e07b6f"),
-             ("darwin_bg", "full speed, macOS background process", "#eea59b"),
-             ("duty:0.2", "fixed pacing, runs 20% of the time", "#6d6d6d"),
-             ("naive", "pause whenever GPU or CPU is busy", "#6d6d6d"),
-             ("adaptive_v1", "our policy without per-app GPU time", "#6d6d6d"),
-             ("adaptive", "our adaptive policy", SC["ours"])]
+    ROWS3 = [("none", "No agent", SC["ref"]), ("loaded_idle", "Agent loaded, idle", "#9e9e9e"),
+             ("unthrottled", "Agent unthrottled", SC["bad"]),
+             ("qos_thread_bg", "OS priority: background thread", "#e07b6f"),
+             ("darwin_bg", "OS priority: background process", "#eea59b"),
+             ("duty:0.2", "Fixed throttle: 20% on", "#6d6d6d"),
+             ("naive", "Pause if machine busy", "#6d6d6d"),
+             ("adaptive_v1", "TinyJarvis, no per-app GPU time", "#6d6d6d"),
+             ("adaptive", "TinyJarvis (ours)", SC["ours"])]
     ROWS3 = [r for r in ROWS3 if r[0] in modes + ["none"]]
     PANELS = [("frames", "miss_pct", "GPU renderer:\nframes missed (%)", "lower is better"),
               ("stream", "gb_s", "Memory-bound app:\nbandwidth (GB/s)", "higher is better"),

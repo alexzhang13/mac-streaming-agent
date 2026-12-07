@@ -1268,3 +1268,9 @@ See `wiki/experiments/paper-systems-m5.md` (E6 Safari WebGL) and report changelo
 
 ## [2026-12-07] finding | Awake display + terminal reads ~4–5% other GPU, near the 5% pause threshold
 See `wiki/experiments/paper-systems-m5.md`; report changelog 3.38. E10 restarted as e10bw_v2 with the display asleep.
+
+## [2026-12-07] experiment | E9 v5 stopped: on battery, no memory pressure
+E9 v5 (`results/e9_v5_INVALID_battery_no_pressure`, 3 of 12 blocks) was discarded. The Mac was on battery, so the policy held S1 (`battery_eco`) from the start, and the 19 GiB launch caused no compression, swapping or pressure (compress 0, pressure 1). About 20 GiB was free, against roughly 8–13 GiB in the earlier runs. The user was also active (other-process GPU up to 50%). Needs: AC power, and a launch sized from free memory at block start.
+
+## [2026-12-07] report | Paper §4 and appendix condensed; configuration labels renamed
+In the paper repo (TinyML-Project-Final-Report, commit 02a4f89), §4 was condensed, the appendix went from 16 pages to 6, and Figure 3 was redrawn. `make_s4.py`, `make_s4_session.py` and `make_s4_timeline.py` now use plain configuration names (e.g. "Agent unthrottled", "OS priority: background thread", "Fixed throttle: 20% on", "TinyJarvis (ours)"). Only labels changed; the numbers are the same.

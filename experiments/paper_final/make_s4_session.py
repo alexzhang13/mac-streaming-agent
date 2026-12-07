@@ -50,8 +50,8 @@ from analyze import load_jsonl, t_ci  # noqa: E402
 LABEL = {
     "none": "No agent",
     "unthrottled": "Unthrottled",
-    "adaptive": "Adaptive (ours)",
-    "adaptive_v1": "No GPU accounting",
+    "adaptive": "TinyJarvis (ours)",
+    "adaptive_v1": "No per-app GPU time",
     "adaptive_no_thermal": "No heat rule",
     "adaptive_no_hysteresis": "No slow recovery",
     "adaptive_no_memory": "No memory rule",
