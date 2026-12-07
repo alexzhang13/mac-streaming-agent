@@ -106,6 +106,16 @@ _iokit.IOServiceMatching.argtypes = [ctypes.c_char_p]
 _iokit.IOServiceMatching.restype = ctypes.c_void_p
 _iokit.IOServiceGetMatchingService.argtypes = [ctypes.c_uint, ctypes.c_void_p]
 _iokit.IOServiceGetMatchingService.restype = ctypes.c_uint
+_iokit.IORegistryEntryCreateIterator.argtypes = [ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
+_iokit.IORegistryEntryCreateIterator.restype = ctypes.c_int
+_iokit.IOIteratorNext.argtypes = [ctypes.c_uint]
+_iokit.IOIteratorNext.restype = ctypes.c_uint
+_iokit.IOObjectGetClass.argtypes = [ctypes.c_uint, ctypes.c_char_p]
+_iokit.IOObjectGetClass.restype = ctypes.c_int
+_iokit.IORegistryEntryCreateCFProperty.argtypes = [ctypes.c_uint, CFStringRef, CFTypeRef, ctypes.c_uint]
+_iokit.IORegistryEntryCreateCFProperty.restype = CFTypeRef
+_cf.CFNumberGetValue.argtypes = [CFNumberRef, ctypes.c_int, ctypes.c_void_p]
+_cf.CFNumberGetValue.restype = ctypes.c_bool
 _iokit.IOServiceOpen.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
 _iokit.IOServiceOpen.restype = ctypes.c_int
 _iokit.IOServiceClose.argtypes = [ctypes.c_uint]
@@ -384,7 +394,7 @@ class _HIDThermalReader:
                 name = _from_cfstr(name_ref)
                 if name_ref:
                     _cf.CFRelease(name_ref)
-                if name.startswith("PMU tdie"):
+                if name.startswith("PMU tdie") or name.startswith("PMU2 tdie"):
                     self._die_svcs.append(svc)
         for ref in (matching, k1, k2, v1, v2, prod_key):
             _cf.CFRelease(ref)
@@ -411,6 +421,97 @@ class _HIDThermalReader:
         if self._client:
             _cf.CFRelease(self._client)
             self._client = None
+
+
+_DCS_BW_CHANNELS = {"AMCC RD+WR": "mem_bw_gbps", "AGX RD+WR": "gpu_bw_gbps",
+                    "PACC0 RD+WR": "cpu_bw_gbps", "EACC0 RD+WR": "cpu_bw_gbps"}
+
+
+class _GPUClientReader:
+    """GPU time used by each process, from the IORegistry (no root).
+
+    Every Metal client of the GPU is an `AGXDeviceUserClient` under the accelerator. Its "AppUsage" property
+    lists the GPU time (ns) that client has used, and "IOUserClientCreator" names its process ("pid N, name").
+    These entries are not registered services, so they are found by walking the accelerator's subtree rather
+    than by class matching. Differencing two reads gives each process's share of GPU time, which separates
+    the user's GPU demand from the agent's own. Activity Monitor's GPU column reads the same counters.
+    """
+
+    def __init__(self) -> None:
+        self._accel = 0
+        self._k_usage = _cfstr("AppUsage")
+        self._k_creator = _cfstr("IOUserClientCreator")
+        self._k_time = _cfstr("accumulatedGPUTime")
+        try:
+            self._accel = _iokit.IOServiceGetMatchingService(0, _iokit.IOServiceMatching(b"IOAccelerator"))
+        except Exception:
+            self._accel = 0
+        self._prev: tuple[float, dict[int, int]] | None = None
+
+    def _read(self) -> dict[int, int] | None:
+        if not self._accel:
+            return None
+        it = ctypes.c_uint(0)
+        if _iokit.IORegistryEntryCreateIterator(self._accel, b"IOService", 1, ctypes.byref(it)) != 0:
+            return None
+        out: dict[int, int] = {}
+        cls = ctypes.create_string_buffer(128)
+        val = ctypes.c_int64(0)
+        try:
+            while True:
+                e = _iokit.IOIteratorNext(it.value)
+                if not e:
+                    break
+                try:
+                    _iokit.IOObjectGetClass(e, cls)
+                    if cls.value != b"AGXDeviceUserClient":
+                        continue
+                    usage = _iokit.IORegistryEntryCreateCFProperty(e, self._k_usage, None, 0)
+                    if not usage:
+                        continue
+                    creator = _iokit.IORegistryEntryCreateCFProperty(e, self._k_creator, None, 0)
+                    try:
+                        name = _from_cfstr(creator) if creator else ""
+                        if not name.startswith("pid "):
+                            continue
+                        pid = int(name[4:].split(",", 1)[0])
+                        total = 0
+                        for i in range(_cf.CFArrayGetCount(usage)):
+                            d = _cf.CFArrayGetValueAtIndex(usage, i)
+                            num = _cf.CFDictionaryGetValue(d, self._k_time) if d else None
+                            if num and _cf.CFNumberGetValue(num, 4, ctypes.byref(val)):  # kCFNumberSInt64Type
+                                total += int(val.value)
+                        out[pid] = out.get(pid, 0) + total
+                    finally:
+                        _cf.CFRelease(usage)
+                        if creator:
+                            _cf.CFRelease(creator)
+                finally:
+                    _iokit.IOObjectRelease(e)
+        finally:
+            _iokit.IOObjectRelease(it.value)
+        return out
+
+    def read(self, self_pid: int) -> tuple[float | None, float | None]:
+        """(GPU % used by other processes, GPU % used by `self_pid`) since the previous call."""
+        now = time.monotonic()
+        cur = self._read()
+        if cur is None:
+            return None, None
+        prev, self._prev = self._prev, (now, cur)
+        if prev is None:
+            return None, None
+        dt_ns = max(1e6, (now - prev[0]) * 1e9)
+        other = mine = 0
+        for pid, ns in cur.items():
+            d = ns - prev[1].get(pid, ns)  # a process first seen now counts from the next read
+            if d <= 0:
+                continue
+            if pid == self_pid:
+                mine += d
+            else:
+                other += d
+        return min(100.0, 100.0 * other / dt_ns), min(100.0, 100.0 * mine / dt_ns)
 
 
 class _IOReportReader:
@@ -441,7 +542,13 @@ class _IOReportReader:
             if c3:
                 _ior.IOReportMergeChannels(ch, c3, None)
                 _cf.CFRelease(c3)
-            for ref in (s_energy, s_gpu, s_gpu_ps, s_cpu, s_cpu_ps):
+            # Memory-controller bandwidth histograms (whole SoC, GPU, P- and E-cluster). Live on macOS 27.
+            s_pmp, s_dcs = _cfstr("PMP"), _cfstr("DCS BW")
+            c4 = _ior.IOReportCopyChannelsInGroup(s_pmp, s_dcs, 0, 0, 0)
+            if c4:
+                _ior.IOReportMergeChannels(ch, c4, None)
+                _cf.CFRelease(c4)
+            for ref in (s_energy, s_gpu, s_gpu_ps, s_cpu, s_cpu_ps, s_pmp, s_dcs):
                 _cf.CFRelease(ref)
             self._sub = _ior.IOReportCreateSubscription(None, ch, ctypes.byref(self._sub_dict), 0, None)
             _cf.CFRelease(ch)
@@ -459,6 +566,9 @@ class _IOReportReader:
             "gpu_pstate": None,
             "pcpu_active_pct": None,
             "ecpu_active_pct": None,
+            "mem_bw_gbps": None,
+            "gpu_bw_gbps": None,
+            "cpu_bw_gbps": None,
         }
         if not self._ok or _ior is None:
             return out
@@ -497,14 +607,31 @@ class _IOReportReader:
             grp = _from_cfstr(_ior.IOReportChannelGetGroup(ch))
             name = _from_cfstr(_ior.IOReportChannelGetChannelName(ch))
             fmt = _ior.IOReportChannelGetFormat(ch)
-            if grp == "Energy Model" and name in ("CPU Energy", "GPU", "DRAM", "AMCC", "DCS"):
+            if grp == "PMP" and name in _DCS_BW_CHANNELS:
+                # Histogram of time spent in bandwidth buckets named like "12 GB/s": report the residency-weighted mean.
+                total = weighted = 0.0
+                for j in range(_ior.IOReportStateGetCount(ch)):
+                    label = _from_cfstr(_ior.IOReportStateGetNameForIndex(ch, j)).strip()
+                    res = _ior.IOReportStateGetResidency(ch, j)
+                    try:
+                        gb = float(label.replace("GB/s", "").strip())
+                    except ValueError:
+                        continue
+                    total += res
+                    weighted += gb * res
+                if total > 0:
+                    key = _DCS_BW_CHANNELS[name]
+                    out[key] = (out[key] or 0.0) + weighted / total
+                continue
+            if grp == "Energy Model" and name in ("CPU Energy", "GPU", "GPU Energy", "DRAM", "AMCC", "DCS"):
                 unit = _from_cfstr(_ior.IOReportChannelGetUnitLabel(ch)).strip()
                 val = _ior.IOReportSimpleGetIntegerValue(ch, 0)
                 w = max(0.0, val * unit_scale.get(unit, 0.0) / dt)
                 if name == "CPU Energy":
                     out["cpu_power_w"] = w
-                elif name == "GPU":
-                    out["gpu_power_w"] = w
+                elif name in ("GPU", "GPU Energy"):
+                    # "GPU" (mJ) froze on macOS 27.2.1; "GPU Energy" (nJ) is the same quantity and still live.
+                    out["gpu_power_w"] = max(out["gpu_power_w"] or 0.0, w)
                 elif name == "DRAM":
                     out["dram_power_w"] = w
                 elif name == "AMCC":
@@ -608,8 +735,13 @@ class SystemMetrics:
     agent_footprint_mb: float = 0.0
     # 3. Bandwidth & GPU
     mem_bw_power_w: float | None = None  # DRAM + AMCC/DCS memory fabric Watts
+    mem_bw_gbps: float | None = None  # memory-controller traffic, all clients (IOReport PMP "DCS BW")
+    gpu_bw_gbps: float | None = None  # GPU share of it
+    cpu_bw_gbps: float | None = None  # P- plus E-cluster share of it
     gpu_active_pct: float | None = None
     gpu_pstate: float | None = None
+    gpu_other_pct: float | None = None  # GPU time used by processes other than the agent, % of wall time
+    gpu_self_pct: float | None = None  # GPU time used by the agent's own process
     # 4. Thermals & Acoustics
     die_temp_c: float | None = None
     fan_rpm: float | None = None
@@ -657,11 +789,13 @@ class SensorMonitor:
         self._smc = _SMCReader()
         self._hid = _HIDThermalReader()
         self._ior = _IOReportReader()
+        self._gpuc = _GPUClientReader()
         self.profile = self._discover_hardware()
         self._prev_vm: tuple[float, int, int] | None = None
         self._batt_cache: tuple[float, bool, int | None] = (0.0, False, None)
         # Prime delta-based IOReport and Mach VM counters.
         self._ior.read()
+        self._gpuc.read(os.getpid())
         self._read_vm()
 
     def _discover_hardware(self) -> HardwareProfile:
@@ -740,6 +874,7 @@ class SensorMonitor:
         _, on_batt, batt_pct = self._batt_cache
 
         pid = agent_pid if agent_pid is not None else os.getpid()
+        gpu_other, gpu_self = self._gpuc.read(pid)
         return SystemMetrics(
             ts=now,
             system_power_w=round(sys_w, 2) if sys_w is not None else None,
@@ -753,8 +888,13 @@ class SensorMonitor:
             pressure_level=pressure,
             agent_footprint_mb=round(_pid_footprint_mb(pid), 1),
             mem_bw_power_w=round(bw_w, 2) if bw_w is not None else None,
+            mem_bw_gbps=round(ior["mem_bw_gbps"], 2) if ior["mem_bw_gbps"] is not None else None,
+            gpu_bw_gbps=round(ior["gpu_bw_gbps"], 2) if ior["gpu_bw_gbps"] is not None else None,
+            cpu_bw_gbps=round(ior["cpu_bw_gbps"], 2) if ior["cpu_bw_gbps"] is not None else None,
             gpu_active_pct=round(ior["gpu_active_pct"], 1) if ior["gpu_active_pct"] is not None else None,
             gpu_pstate=round(ior["gpu_pstate"], 2) if ior["gpu_pstate"] is not None else None,
+            gpu_other_pct=round(gpu_other, 1) if gpu_other is not None else None,
+            gpu_self_pct=round(gpu_self, 1) if gpu_self is not None else None,
             die_temp_c=round(die_c, 1) if die_c is not None else None,
             fan_rpm=round(fan_rpm, 0) if fan_rpm is not None else None,
             fan_pct=round(fan_pct, 1) if fan_pct is not None else None,

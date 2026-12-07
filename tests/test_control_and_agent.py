@@ -111,6 +111,20 @@ def test_dvfs_aware_contention_and_hysteresis():
     assert d_full.strategy == Strategy.FULL_BURST and d_full.changed is True
 
 
+def test_other_process_gpu_share_pauses_even_when_agent_barely_slows():
+    # A 60 Hz renderer uses ~50-65% of the GPU, but the agent wins arbitration and slows only ~1.2x,
+    # so the token-slowdown rule alone does not fire (measured on an M5, 2026-12-06).
+    m = _metrics(gpu_active_pct=97.0, gpu_pstate=12.0, gpu_other_pct=9.0, gpu_self_pct=86.0)  # starved renderer
+    d = AdaptivePolicy(_m4_pro(), solo_token_ms=26.0).evaluate(m, recent_token_ms=31.0, now=0.0)
+    assert d.strategy == Strategy.PAUSE_WARM and "other_gpu" in d.reason
+    d_v1 = AdaptivePolicy(_m4_pro(), solo_token_ms=26.0, use_gpu_clients=False).evaluate(m, recent_token_ms=31.0, now=0.0)
+    assert d_v1.strategy == Strategy.FULL_BURST
+    # The idle desktop's own compositing (~1-2%) never pauses the agent.
+    d_idle = AdaptivePolicy(_m4_pro(), solo_token_ms=26.0).evaluate(
+        _metrics(gpu_active_pct=95.0, gpu_other_pct=0.9, gpu_self_pct=93.0), recent_token_ms=26.0, now=0.0)
+    assert d_idle.strategy == Strategy.FULL_BURST
+
+
 def test_generalization_across_fanless_air_and_128gb_max():
     # Fanless 16 GB MacBook Air defaults to ECO_CRUISE when quiet (unless user_boost=True)
     air_policy = AdaptivePolicy(_m2_air_fanless(), quiet_ramp_s=1.0)

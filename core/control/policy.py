@@ -78,8 +78,16 @@ class AdaptivePolicy:
         quiet_ramp_s: float = 3.0,
         unload_dwell_s: float = 30.0,
         initial_strategy: Strategy = Strategy.FULL_BURST,
+        use_gpu_clients: bool = True,
+        ablate: frozenset[str] | set[str] = frozenset(),
     ) -> None:
         self.profile = profile
+        # Evaluation only: switch off individual rules ("thermal", "memory", "hysteresis") to measure what each buys.
+        self.ablate = frozenset(ablate)
+        # Read other processes' GPU time directly (IORegistry per-client accounting). With this off, the policy
+        # infers GPU contention only from its own token slowdown, which an evaluation showed is too weak: the
+        # agent wins GPU arbitration, so a 60 Hz renderer starved while the agent slowed by only ~1.2x.
+        self.use_gpu_clients = use_gpu_clients
         self.solo_token_ms = max(1.0, solo_token_ms)
         self.quiet_ramp_s = quiet_ramp_s
         self.unload_dwell_s = unload_dwell_s
@@ -131,6 +139,18 @@ class AdaptivePolicy:
                 gpu_score = _clamp01((m.gpu_active_pct - 40.0) / 45.0)
                 reasons.append(f"gpu={m.gpu_active_pct:.0f}%")
 
+        if self.use_gpu_clients and m.gpu_other_pct is not None:
+            # Another process is using the GPU; 5% of the GPU's time scores 0.5 (pause). The threshold must be
+            # low because an app the agent is starving *looks* small: on an M5 a 60 Hz renderer that needs ~50%
+            # of the GPU alone got only 8-24% (median 12%) while the agent ran at full speed, whereas the idle
+            # desktop's other processes never exceeded 0.9% with the agent running and 1-2% with it paused.
+            # A first version paused at 25% and missed the renderer for 35 s (fact_v0_pilot, 2026-12-06).
+            other_score = _clamp01((m.gpu_other_pct - 1.0) / 8.0)
+            if other_score > gpu_score:
+                gpu_score = other_score
+            if m.gpu_other_pct >= 5.0:
+                reasons.append(f"other_gpu={m.gpu_other_pct:.0f}%")
+
         # 2. Memory capacity & compression/swap pressure (scales across 16..128 GB Macs)
         mem_score = 0.0
         denom = max(1.5, model_footprint_gib)
@@ -166,6 +186,10 @@ class AdaptivePolicy:
             if m.pcpu_active_pct >= 38.0:
                 reasons.append(f"pcpu={m.pcpu_active_pct:.0f}%")
 
+        if "thermal" in self.ablate:
+            thermal_score = 0.0
+        if "memory" in self.ablate:
+            mem_score = 0.0
         return NormalizedPressure(gpu=gpu_score, memory=mem_score, thermal=thermal_score, cpu=cpu_score), reasons
 
     def evaluate(
@@ -192,7 +216,7 @@ class AdaptivePolicy:
             self._severe_mem_streak = 0
 
         # Determine desired target strategy purely from current pressure & power ceiling
-        if self._severe_mem_streak >= 3 or metrics.pressure_level >= 4:
+        if self._severe_mem_streak >= 3 or (metrics.pressure_level >= 4 and "memory" not in self.ablate):
             target = Strategy.EVICT_COLD
         elif pressure.memory >= 0.65:
             target = Strategy.TRIM_MEMORY
@@ -219,6 +243,10 @@ class AdaptivePolicy:
             return PolicyDecision(self._strategy, reason_str, pressure, changed=True)
 
         # 2. Up-shift (lower Strategy int = more compute) requires quiet hysteresis
+        if target < prev and "hysteresis" in self.ablate:
+            self._strategy = target
+            self._quiet_since = None
+            return PolicyDecision(self._strategy, f"no_hysteresis({reason_str})", pressure, changed=True)
         if target < prev:
             if self._quiet_since is None:
                 self._quiet_since = t

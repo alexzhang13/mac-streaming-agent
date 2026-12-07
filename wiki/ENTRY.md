@@ -24,6 +24,7 @@ The wiki is organized around the design areas of the system, because that is how
 - [Roadmap](project/roadmap.md): the exploration steps and their status, plus the proposal's three-week plan.
 - [Decisions](project/decisions.md): choices that are settled, with the reason for each.
 - [Open questions](project/open-questions.md): cross-cutting unknowns and places where the proposal and the current vision differ.
+- [TinyML final report](project/final-report.md): the canonical submitted paper in the separate repo `~/Projects/TinyML-Project-Final-Report`. Covers its structure, the condition-name mapping (the paper uses "TinyJarvis" only for the systems layer), the REPORT_TODO summary, and the plan to port the τ²/OOLONG/MAB/MT-Eval results.
 
 ### Design
 
@@ -78,6 +79,7 @@ The wiki is organized around the design areas of the system, because that is how
 - [Long-horizon ablation vs full-context ReAct](experiments/longhorizon-ablation.md): paper analysis on the M5. 5 conditions (full-context ReAct baseline, +Ring-KV, +Memory, TinyJarvis, TinyJarvis without Ring-KV) on EMemBench, ProAgentBench and Vending-Bench, with paired-bootstrap statistics, plus a fair memory/decode profile (in-run and a controlled 6-config context sweep to 132K).
 - [External multi-turn benchmarks](experiments/longhorizon-ext-benchmarks.md): OOLONG-synth, MT-Eval recollection, MemoryAgentBench and τ²-bench airline. They are streamed into TinyJarvis in increments under the same 5 conditions, with a component ablation and per-cell machine telemetry (thermals, fans, power, memory, swap). **Done 2026-12-06.**
 - [TODO: external benchmarks](experiments/ext-benchmarks-TODO.md): closed 2026-12-06. It is kept as the record of the resume plan and the τ² adapter design.
+- [Sharing the laptop: controlled systems campaign on the M5](experiments/paper-systems-m5.md): the paper §4 experiments (foreground harm × 10 agent modes × 5 reps, duty sweep, memory give-back), sensor validation (DCS BW and PSTR against ground truth), and the finding that the shipped policy could not see a GPU-heavy foreground, fixed with per-process GPU time from the IORegistry (no root).
 - [Fan silence with the 4B loaded on an already-loaded Mac](experiments/fan-silence-under-load.md): a 5-minute `--with-llm` run on a memory-pressured M4 Pro on battery — fan stayed at 0 RPM, die peaked at 42.3 °C, no swap-out; and the S1<->S3 compressor oscillation that pinned the context at 3212 of 16384 tokens.
 
 ### Report

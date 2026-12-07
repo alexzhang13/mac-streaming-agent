@@ -196,7 +196,7 @@ def build_tables(runs: dict, sweep: dict) -> tuple[str, str, dict]:
         if p:
             w = p["data"]["when_to_assist"]
             lo, hi = bootstrap_ci("proagent", quality_units("proagent", p["data"]))
-            q.update(pro_f1=w["f1"], pro_ci=[lo, hi], pro_p=w["precision"], pro_r=w["recall"], pro_fa=w["false_alarm"],
+            q.update(pro_f1=_f1(p["data"]["records"]), pro_f1_answered=w["f1"], pro_ci=[lo, hi], pro_p=w["precision"], pro_r=w["recall"], pro_fa=w["false_alarm"],
                      pro_auc=w.get("roc_auc"), pro_n=len(p["data"]["records"]),
                      pro_drift={k: v["f1"] for k, v in p["data"].get("horizon_drift", {}).items()})
             cells += [f"{_n(w['f1'])} ({lo:.3f}–{hi:.3f}), n={len(p['data']['records'])}", _n(w["precision"]),

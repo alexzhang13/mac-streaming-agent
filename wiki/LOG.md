@@ -1185,3 +1185,48 @@ Restructured `wiki/report/` into a consolidated 6-page main paper (`Abstract`, `
 - `report/main.tex`: kept the restructured layout. `sections/04c_ext_benchmarks.tex` is now `\input` as an appendix section after `07_appendix`, and its refs point to `sec:lh-benchmarks` and `tab:lh-main`, because `04b` is no longer included. Not compiled (no LaTeX toolchain).
 - **Stale:** the "Interim MT-Eval and MemoryAgentBench" paragraph in `07_appendix.tex` still says the DetectiveQA/OOLONG reruns are paused; the final numbers are in the 04c appendix section.
 - `ENTRY.md`: kept both the ext-benchmarks lines and the fan-silence page.
+
+## [2026-12-06] ingest | TinyML final-report repo read; plan to add external benchmarks
+- Read all of `~/Projects/TinyML-Project-Final-Report` (main.tex, every section, the appendix layout and REPORT_TODO.md). It is the canonical paper; `wiki/report/` is the working draft.
+- New page `project/final-report.md`: location and build notes, the paper's §3/§4 framing, the mapping from paper condition names to wiki/benchmark names, a summary of the current claims, and the REPORT_TODO items.
+- **Plan (user):** add the τ²-airline, OOLONG, MAB and MT-Eval results to the report. The page records the porting issues: the results conflict with the "matches or surpasses ReAct" headline, the conditions need renaming, figure numbers clash, and the benchmark runs ran hot because the adaptive policy was off.
+- `ENTRY.md`: indexed the new page.
+
+## [2026-12-06] experiment + code | paper §4 systems harness, sensor validation, per-process GPU accounting
+- New harness `experiments/paper_systems/` (foreground workloads, background agent under each backoff mode, telemetry, orchestrator, analysis, sensor validation, memory give-back) and `experiments/paper_final/make_s4.py`.
+- An independent critique found two invalidating bugs before launch (uncalibrated adaptive policy; agent blocks starting hot after a 16K prefill). Both are fixed; the full list is in the report repo's `REVISION_CHANGELOG.md` §3.6.
+- E0 sensor validation (measured): DCS BW total within 4–10% of real copy traffic; PSTR agrees with the battery controller's SystemLoad at steady load (34.8/34.1 W, 36.7/37.0 W); SystemLoad updates only every ≥ 20 s.
+- **Finding (smoke3, n=1):** the shipped adaptive policy took 15.9 s to pause for a 60 Hz GPU renderer (12% frames missed), because its contention signal (own token slowdown) barely moves (~1.2×) when the agent wins GPU arbitration, and its token-time EMA only updates on 1-token steps, which speculative decoding makes rare.
+- **Code change (production):** `core/monitor/sensors.py` adds `_GPUClientReader` (per-process GPU time from `AGXDeviceUserClient` `AppUsage`, no root, 1.5 ms) and `SystemMetrics.gpu_other_pct/gpu_self_pct`. `core/control/policy.py` pauses when other processes use ≥ 25% of the GPU (`use_gpu_clients=True`; the old behaviour is kept for the ablation). A new test was added. The DCS BW and PMU2 tdie sensor additions from earlier in the day are in the same file.
+- New page `experiments/paper-systems-m5.md`; `ENTRY.md` indexed.
+
+## [2026-12-06] experiment + code | pilot rep, GPU-share threshold lowered to 5%
+- Pilot (`experiments/paper_systems/results/fact_v0_pilot`, n=1, all 10 modes):
+  - unthrottled: renderer 97 % frames missed, bandwidth −35 %, build +36 %, UI unaffected, die 104 °C;
+  - thread-QoS background and process background are no better;
+  - static 5 %/20 % and naive pause are low-harm.
+- The adaptive policy with a 25 % other-process-GPU threshold missed 68 % of frames: while the agent runs, the starved renderer gets only 8–24 % of the GPU (median 12 %), against ≤ 0.9 % for the idle desktop.
+- `core/control/policy.py`: the threshold is now 5 % (`(other−1)/8`). Test updated.
+- `experiments/paper_systems/results/fact_v1` restarted with seed 1.
+
+## [2026-12-06] experiment | macOS thermal and memory pressure stay silent; appendix restructured
+- Added "macOS's own warnings stay silent" to `experiments/paper-systems-m5.md` (from campaign monitor logs).
+- The paper appendix on systems and telemetry was restructured into question / setup / result / takeaway blocks; see the report repo's `REVISION_CHANGELOG.md` §3.12.
+
+## [2026-12-06] code + plan | policy ablation switches, session runner, ReAct background mode, WebGL probe
+- `core/control/policy.py`: `AdaptivePolicy(ablate={"thermal","memory","hysteresis"})`, for evaluation only. Defaults are unchanged; 6/6 tests pass.
+- `experiments/paper_systems/`:
+  - `bgagent.py`: new modes `react` / `react_<mode>` (full-context ReAct load, `--react-prefill-k`) and `adaptive_no_<rule>`.
+  - `run.py session`: a scripted user session with `--script fg:seconds,...`.
+  - `fg.py webgl` with `web/render.html`: a real-app GPU foreground, Safari WebGL2 posting its frame intervals.
+- `experiments/paper_final/style.py`: one figure theme. `make_s4_timeline.py`: session timeline figure.
+- Plan: experiments E6–E10 for the paper's policy-first §4. See the report repo's `REVISION_CHANGELOG.md` §3.13 and [paper-systems-m5](experiments/paper-systems-m5.md).
+
+## [2026-12-06] code | E10 harness (benchmark workload for the background agent), not run
+- `experiments/paper_systems/bgagent.py`: `--workload mteval` (default `notes`, unchanged), `--condition`, `--wl-*`. Mode `full` is an alias for unthrottled. The go/stop wait moved into `Runner.await_go()` with no change in behaviour.
+- New `experiments/paper_systems/workload.py` (driver, pace adapter, unload/reload), `score_e10.py` (accuracy, latency and paired differences per mode) and `tests/test_e10_workload.py` (mocked model, 8 tests).
+- Design, subset, estimates and command: [paper-systems-m5](experiments/paper-systems-m5.md) § E10. Nothing was run or measured.
+
+## [2026-12-06] code | Session analysis for the §4 ablation and E10 tables, not run on real data
+- New `experiments/paper_final/make_s4_session.py`: per-segment harm against the same rep's no-agent block, work, power, heat, reaction, launch memory; writes `tab_s4_ablation(.tex|_full.tex)`, `tab_s4_e10.tex` (via `score_e10.report`) and `out/s4_session_numbers.json`.
+- New `experiments/paper_final/fake_session.py` (synthetic logs with injected effects) and `tests/test_s4_session.py` (8 tests, all pass). Noted in [paper-systems-m5](experiments/paper-systems-m5.md) § Setup. No measurements were made.
