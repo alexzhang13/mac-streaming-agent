@@ -1,4 +1,4 @@
-"""core/harness/speculative.py: exactness of the GDN rollback and of the speculative sampling rule."""
+"""tinyjarvis/harness/speculative.py: exactness of the GDN rollback and of the speculative sampling rule."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import pytest
 from mlx_lm.models.cache import ArraysCache
 from mlx_lm.models.qwen3_5 import GatedDeltaNet
 
-from core.harness import speculative as spec
+from tinyjarvis.harness import speculative as spec
 from tests.test_fused_decode import _args
 
 
@@ -31,28 +31,27 @@ def test_gdn_rewind_equals_feeding_the_accepted_prefix(n_acc):
     ref, cand = ArraysCache(size=2), ArraysCache(size=2)
     for c in (ref, cand):
         layer(warm, None, c)
-    layer(xs[:, :n_acc], None, ref)  # ground truth: only the accepted prefix was ever fed
+    layer(xs[:, :n_acc], None, ref)
     spec._REC = []
     try:
-        layer(xs, None, cand)  # verify pass over all 8 tokens, recorded
+        layer(xs, None, cand)
         recs = spec._REC
     finally:
         spec._REC = None
     assert len(recs) == 1
 
-    class _L:  # minimal stand-in: no ring windows, one GDN record
+    class _L:
         windows = []
 
     d = spec.SpecDecoder.__new__(spec.SpecDecoder)
     d.llm = _L()
     d._rewind(recs, n_acc, 8)
     mx.eval(ref.cache, cand.cache)
-    assert mx.allclose(cand[0], ref[0], atol=1e-3, rtol=1e-3).item()  # M=1 vs M=8 projection rounding
+    assert mx.allclose(cand[0], ref[0], atol=1e-3, rtol=1e-3).item()
     assert mx.abs(cand[1] - ref[1]).max().item() < 1e-4
 
 
 def test_speculative_accept_preserves_the_target_distribution():
-    """First emitted token after `next` must follow p0 exactly, whatever the (deterministic) draft."""
     mx.random.seed(0)
     p0 = mx.array([0.5, 0.3, 0.15, 0.05])
     p1 = mx.array([0.1, 0.2, 0.3, 0.4])
@@ -74,7 +73,6 @@ def test_prompt_lookup_drafts_the_continuation():
     look.extend([1, 2, 3, 4, 5, 6, 7, 9, 9, 2, 3, 4])
     assert look.draft(5, 3)[0] == [6, 7, 9]
     assert look.draft(42, 3) == ([], None)
-    # copy pointer: hist[1] == 2, so the draft continues the source after it, without a lookup
     assert look.draft(2, 2, ptr=1) == ([3, 4], 2)
 
 
@@ -106,8 +104,7 @@ def test_fast_top_p_top_k_equals_mlx_lm_chain():
 @pytest.mark.parametrize("kv_mode", ["q8", "bf16"])
 @pytest.mark.parametrize("prefill,n,S", [(8192 + 300, 3, 17), (8192 + 300, 1, 64), (8192 - 10, 2, 17), (8192 - 40, 30, 33)])
 def test_full_ring_rejection_restores_exactly_the_plain_window(kv_mode, prefill, n, S):
-    """Verify S tokens, accept n: the ring must equal one that only ever received the n tokens."""
-    from core.harness.streaming import RingSinkCache
+    from tinyjarvis.harness.streaming import RingSinkCache
 
     def ring():
         return RingSinkCache(4, 8192, None, n_kv_heads=4, head_dim=256, dtype=mx.bfloat16, kv_mode=kv_mode)
@@ -123,16 +120,14 @@ def test_full_ring_rejection_restores_exactly_the_plain_window(kv_mode, prefill,
             c.evict_for_space(m)
             c.append_unrotated(data[:, :, i : i + m], data[:, :, i : i + m])
         mx.eval(c.last_write_dep) if c.last_write_dep is not None else None
-    # plain: only the n accepted tokens
     a.evict_for_space(n)
     a.append_unrotated(data[:, :, prefill : prefill + n], data[:, :, prefill : prefill + n])
-    # speculative: S tokens (n accepted + S-n rejected junk), then rewind + restore
     kv = mx.concatenate([data[:, :, prefill : prefill + n], junk[:, :, : S - n]], axis=2)
     saved = spec.evict_and_snapshot([b], S)
     b.append_unrotated(kv, kv)
     spec.rewind_rings([b], S - n)
     spec.restore_evicted(saved, n, S)
-    for c in (a, b):  # in-place ring writes are lazy: finish them before reading
+    for c in (a, b):
         if c.last_write_dep is not None:
             mx.eval(c.last_write_dep)
     assert (a.offset, a.ring_start, a.write_pos) == (b.offset, b.ring_start, b.write_pos)
@@ -164,7 +159,6 @@ def _tiny_lm():
 @pytest.mark.skipif(not mx.metal.is_available(), reason="Metal kernels")
 @pytest.mark.parametrize("n_acc", [1, 3, 6, 7])
 def test_draft_model_commit_equals_feeding_the_accepted_tokens(n_acc):
-    """After a partial accept, the draft model must continue as if only the accepted tokens were fed."""
     m = _tiny_lm()
     stream = [int(t) for t in mx.random.randint(0, 97, (40,)).tolist()]
     dm = spec.DraftModel(m, n_sink=4, window=4096, thresh=0.0)
@@ -179,7 +173,7 @@ def test_draft_model_commit_equals_feeding_the_accepted_tokens(n_acc):
     assert got == want
     assert dm.kv[0].offset == ref.kv[0].offset
     for a, b in zip(dm.gdn, ref.gdn):
-        assert (mx.abs(a[1] - b[1]).max() / mx.abs(b[1]).max()).item() < 1e-2  # chunked vs stepwise rounding
+        assert (mx.abs(a[1] - b[1]).max() / mx.abs(b[1]).max()).item() < 1e-2
 
 
 def test_draft_model_rebuilds_on_divergence():
@@ -188,6 +182,6 @@ def test_draft_model_rebuilds_on_divergence():
     s1 = list(range(30))
     dm.propose(s1, 1, 2)
     dm.commit([1])
-    s2 = list(range(30, 60))  # a different stream (rollback / restore): must not reuse the cache
+    s2 = list(range(30, 60))
     dm.propose(s2, 2, 2)
     assert dm.toks == s2 and dm.kv[0].offset <= 4 + 16 + 1 + 2

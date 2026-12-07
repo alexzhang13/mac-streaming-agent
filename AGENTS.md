@@ -1,39 +1,39 @@
 # AGENTS.md
 
-## What this project is
+TinyJarvis: an always-on, fully local agent for Apple Silicon Macs that runs on spare compute. Python 3.14+ under uv, MLX.
 
-A research project scoping an always-on, fully local background agent for Apple Silicon Macs.
+## Rules
 
-A local LLM continuously collects information about what the user is doing, keeps notes and memory, and occasionally sends a notification with helpful information, a link, something it remembers, or a question.
+- No interference: never trade the user's foreground responsiveness for agent quality.
+- Fully private: no cloud APIs, telemetry or remote logging in `tinyjarvis/`.
+- Do not load a model, grow a long context or start a second copy without asking; stop any process past a few GB.
+- Keep code minimal: no comments beyond a one-line module docstring, no unused code.
 
-The defining requirement is that the agent is **adaptive**: it runs on spare compute. It tracks the Mac's processes and resource load and adjusts its own compute and memory use so that it does not interfere with the user's other work. The user can ask it to be more powerful; otherwise it backs off.
+## Commands
 
-The project started from the course proposal "Designing Long-running, Private Agents on Consumer Apple Devices", summarized in `wiki/sources/tinyml-project-proposal.md`.
+```bash
+uv sync && uv run pytest -q       # tests use a tiny random model
+./run.sh                          # demo: agent in debug mode with the HUD
+./run_all_experiments.sh [--plots]    # reproduce the paper
+```
 
-## Hard constraints
+## Index
 
-- **No interference.** The agent must not degrade the user's foreground work. Any design that trades user responsiveness for agent quality is wrong by default.
-- **Fully private.** User activity data never leaves the machine. Do not add cloud LLM APIs, telemetry, or remote logging to the agent runtime.
-- **Consumer hardware.** The target is a MacBook in daily use, with unified memory shared between the model and every other app.
-
-## Current state
-
-There is a first core implementation in `core/` (Python under uv, MLX): a StreamingLLM harness and two model loaders, screen sensing, hardware sensors and an adaptive policy, and an agent loop with a memory folder, a sandboxed Python tool and notifications. Around it are a temporary chat TUI in `tui/chat/`, a HUD in `ui/`, and a Swift profiler in `profiling/`. Nothing about the stack is decided beyond what is recorded in `wiki/project/decisions.md`.
-
-Do not scaffold code, choose frameworks, or add dependencies unless the user asks for it.
-
-## How we work
-
-- **One step at a time.** The user is working through the exploration steps in `wiki/project/roadmap.md` one by one. Do the step that was asked. Record adjacent ideas and findings in the wiki instead of acting on them.
-- **Ask before heavy work on this machine, and do not make large memory allocations.** This MacBook has 24 GB and was already swapping. A StreamingLLM check of one 4-bit model reached 14 GB in a single process, and several overlapping copies showed up as roughly 30–60 GB under Cursor. (user, 2026-11-26) That is extremely dangerous. It swaps the machine out from under the user. Do not download a model, load one, grow a long context, or start a second copy unless the user has agreed to that specific run. If a process climbs past a few gigabytes, stop it.
-- **Measure, then claim.** Performance numbers go in the wiki only if they were measured here or are cited to a source. Record the machine, model, quantization, and command with every measurement.
-
-## The wiki
-
-`wiki/` is the project's knowledge base. Agents maintain it, and later work draws from it. Start at `wiki/ENTRY.md`, which holds the page index and the full conventions.
-
-1. **Read first.** Before a task, read `wiki/ENTRY.md` and the pages for the area you are touching.
-2. **Write back.** When you learn something, make a decision with the user, or finish an exploration step, update the relevant page in the same session.
-3. **Mark provenance.** Say where each claim comes from: the user, a source page, or a measurement. Anything from your own background knowledge that you did not check goes under an "Unverified" heading.
-4. **Keep the index and log current.** Add new pages to `wiki/ENTRY.md` and append an entry to `wiki/LOG.md` for every wiki change.
-5. **Do not silently overwrite.** If new information contradicts a page, update the page and note the change in the log.
+| Path | What |
+|---|---|
+| `tinyjarvis/__main__.py` | CLI (`python -m tinyjarvis`), defined in `agent/__main__.py` |
+| `tinyjarvis/agent/` | main loop (`loop.py`), tools, screen capture worker, notification grounding |
+| `tinyjarvis/harness/` | StreamingLLM ring cache (`streaming.py`), Metal decode kernels (`ring_attention.py`), ring prefill, speculative decoding |
+| `tinyjarvis/env/` | screen sensing: window list, privacy gate, AX text, OCR fallback (`native/MacObserver`, Swift), app scrapers, dedup |
+| `tinyjarvis/monitor/` | IOKit/SMC sensors, per-process GPU time |
+| `tinyjarvis/control/` | backoff policy and strategies S0-S4 |
+| `tinyjarvis/memory/` | memory folder and full-text index |
+| `tinyjarvis/sandbox/` | sandboxed Python tool |
+| `tinyjarvis/runtime/` | model loading |
+| `tinyjarvis/prompts/` | system and tick prompts |
+| `tinyjarvis/hud/` | Swift HUD (debug panel, notifications) |
+| `benchmark/fetch_data.py` | downloads EMemBench, ProAgentBench, OOLONG, MT-Eval, MemoryAgentBench, τ²-bench |
+| `benchmark/long_horizon/` | `run_suite.py` (one benchmark x one agent), `profile_context.py` (decode sweep), τ² server |
+| `benchmark/systems/` | `run.py` (factorial, session campaigns), `bgagent.py`, `fg.py` (foreground programs), `mon.py`, analysis |
+| `experiments/<section>/` | `run.sh` -> `raw/` -> `summarize.py` -> `results/` -> `plot.py` -> tables and figures |
+| `tests/` | unit tests |

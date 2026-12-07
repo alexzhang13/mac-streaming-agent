@@ -1,17 +1,16 @@
 [project]
-name = "mac-streaming-agent"
+name = "tinyjarvis"
 version = "0.1.0"
 requires-python = ">=3.14"
-dependencies = [
-    "mlx-lm>=0.32.2",
-    "textual>=8.2.8",
-]
+dependencies = ["mlx-lm>=0.32.2"]
+
+[dependency-groups]
+dev = ["pytest>=9.2.0"]
+experiments = ["matplotlib", "pyarrow", "nltk", "emoji", "langdetect"]
+
+[tool.uv]
+default-groups = ["dev", "experiments"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-
-[dependency-groups]
-dev = [
-    "pytest>=9.2.0",
-]

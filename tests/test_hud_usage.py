@@ -2,10 +2,10 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from core.agent.loop import TinyJarvisAgent
-from core.control import Strategy
-from core.control.policy import NormalizedPressure, PolicyDecision
-from core.monitor.sensors import SystemMetrics
+from tinyjarvis.agent.loop import TinyJarvisAgent
+from tinyjarvis.control import Strategy
+from tinyjarvis.control.policy import NormalizedPressure, PolicyDecision
+from tinyjarvis.monitor.sensors import SystemMetrics
 
 
 def test_hud_reports_process_cpu_and_live_cache_separately_from_system_power(tmp_path):
@@ -36,8 +36,8 @@ def test_hud_reports_process_cpu_and_live_cache_separately_from_system_power(tmp
         metrics=SystemMetrics(ts=0, system_power_w=30, agent_footprint_mb=128, swap_used_gib=2.5, pressure_level=2, fan_rpm=1500, ecpu_active_pct=35, gpu_pstate=4.2),
         decision=PolicyDecision(Strategy.FULL_BURST, "test", NormalizedPressure()),
     )
-    with patch("core.agent.loop.time.monotonic", return_value=12.0), patch(
-        "core.agent.loop.time.process_time", return_value=3.0
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=12.0), patch(
+        "tinyjarvis.agent.loop.time.process_time", return_value=3.0
     ):
         payload = agent.build_hud_payload(snap)
     assert payload["metrics"]["agent_cpu_pct"] == 50.0
@@ -53,8 +53,8 @@ def test_hud_reports_process_cpu_and_live_cache_separately_from_system_power(tmp
     assert payload["context"]["cache_bytes"] == 4096
 
     agent._stream = None
-    with patch("core.agent.loop.time.monotonic", return_value=14.0), patch(
-        "core.agent.loop.time.process_time", return_value=3.5
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=14.0), patch(
+        "tinyjarvis.agent.loop.time.process_time", return_value=3.5
     ):
         payload = agent.build_hud_payload(snap)
     assert payload["metrics"]["agent_cpu_pct"] == 25.0
@@ -63,8 +63,8 @@ def test_hud_reports_process_cpu_and_live_cache_separately_from_system_power(tmp
 
     agent.enforce_policy = False
     snap.decision = PolicyDecision(Strategy.EVICT_COLD, "memory pressure", NormalizedPressure())
-    with patch("core.agent.loop.time.monotonic", return_value=16.0), patch(
-        "core.agent.loop.time.process_time", return_value=3.5
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=16.0), patch(
+        "tinyjarvis.agent.loop.time.process_time", return_value=3.5
     ):
         payload = agent.build_hud_payload(snap)
     assert payload["strategy"]["code"] == "S4 EVICT_COLD"

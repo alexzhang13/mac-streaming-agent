@@ -6,7 +6,7 @@ import uuid
 
 import pytest
 
-from core.agent.loop import TinyJarvisAgent, _Stop
+from tinyjarvis.agent.loop import TinyJarvisAgent, _Stop
 
 
 def agent_for_reset(tmp_path, *, loaded):
@@ -56,10 +56,9 @@ def test_hud_request_clears_context_and_persisted_cache_but_keeps_memory(tmp_pat
     agent._poll_context_reset()
     assert agent._context_reset_pending == request_id
     assert not request.exists()
-    # Polling does not mutate stream state while a turn may be in progress.
     if loaded:
         agent._stream.reset.assert_not_called()
-    agent.work()  # Reset takes precedence even if no model is loaded.
+    agent.work()
 
     if loaded:
         agent._stream.reset.assert_called_once_with()
@@ -101,8 +100,8 @@ def test_reset_failure_is_reported_instead_of_acknowledged_as_success(tmp_path):
 
 
 def test_first_capture_after_reset_seeds_full_text_even_if_deduped(tmp_path):
-    from core.control import Strategy
-    from core.env import Observation
+    from tinyjarvis.control import Strategy
+    from tinyjarvis.env import Observation
 
     agent = agent_for_reset(tmp_path, loaded=True)
     obs = Observation(

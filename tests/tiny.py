@@ -1,8 +1,4 @@
-"""A randomly initialised model with Qwen3.5's layer types, and the real tokenizer.
-
-It writes nonsense, which is enough to exercise the stream, the cache and the files around
-them without loading the 4B. About 100 MB.
-"""
+"""A randomly initialised model with Qwen3.5's layer types, and the real tokenizer."""
 
 import glob
 import os
@@ -12,7 +8,6 @@ TOKENIZER = "~/.cache/huggingface/hub/models--mlx-community--Qwen3.5-4B-MLX-4bit
 
 
 def tiny_llm():
-    """(model, tokenizer), or None when the tokenizer is not in the Hugging Face cache."""
     snapshots = glob.glob(os.path.expanduser(TOKENIZER))
     if not snapshots:
         return None
@@ -26,7 +21,7 @@ def tiny_llm():
         num_hidden_layers=4, full_attention_interval=2, num_attention_heads=4, num_key_value_heads=2,
         head_dim=8, linear_num_value_heads=4, linear_num_key_heads=2, linear_key_head_dim=8,
         linear_value_head_dim=8,
-    )  # fmt: skip
+    )
     mx.random.seed(0)
     model = qwen3_5.Model(qwen3_5.ModelArgs(model_type="qwen3_5", text_config=text))
     mx.eval(model.parameters())

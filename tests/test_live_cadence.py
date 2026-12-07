@@ -6,10 +6,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from core.agent import __main__ as cli
-from core.agent.loop import TinyJarvisAgent, _Stop
-from core.control import Strategy
-from core.env.schema import CaptureBudget
+from tinyjarvis.agent import __main__ as cli
+from tinyjarvis.agent.loop import TinyJarvisAgent, _Stop
+from tinyjarvis.control import Strategy
+from tinyjarvis.env.schema import CaptureBudget
 
 
 @pytest.mark.parametrize("flags,adaptive,chatty", [
@@ -28,7 +28,7 @@ def test_cli_live_defaults_and_explicit_opt_ins(tmp_path, flags, adaptive, chatt
     assert opts["chatty"] is chatty
     assert opts["think_interval_s"] == 0
     assert opts["notify_interval_s"] == 5
-    assert opts["with_llm"] is False  # no accidental model loading from the new defaults
+    assert opts["with_llm"] is False
     assert CaptureBudget.preset("balanced").poll_interval_s == 1
 
 
@@ -43,7 +43,7 @@ def live_agent():
     agent.clock = lambda: 15.0
     agent.notify = Mock()
     agent.memory = Mock()
-    agent._recent_sent = deque(maxlen=32)  # what the live-mode repeat check reads
+    agent._recent_sent = deque(maxlen=32)
     agent.no_backoff = False
     agent._screen_sig = None
     agent._sig_when_last_sent = None
@@ -95,14 +95,14 @@ def test_background_yields_to_waiting_observations_and_duration_stops_paused_wor
     agent._context_reset_pending = None
     agent._must_unload = False
     agent._questions = deque()
-    with patch("core.agent.loop.time.monotonic", return_value=11.9):
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=11.9):
         agent._check_stop()
-    with patch("core.agent.loop.time.monotonic", return_value=12.0):
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=12.0):
         with pytest.raises(_Stop, match="new observations"):
             agent._check_stop()
     agent._inbox.clear()
     agent._run_deadline = 12.0
-    with patch("core.agent.loop.time.monotonic", return_value=12.0):
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=12.0):
         with pytest.raises(_Stop, match="duration"):
             agent._check_stop()
 
@@ -160,13 +160,7 @@ def test_background_rechecks_waiting_observations_before_sending_model_notificat
 
 
 def test_live_mode_refuses_the_same_advice_again_but_lets_a_topic_come_back():
-    """Live commentary used to skip the repeat check entirely, for a cadence it no longer needs.
-
-    Measured 2026-12-02: 5 of 8 notifications in a 3-minute run with the 4B were repeats of one
-    already sent, twice within the same minute. The check now runs over CHATTY_REPEAT_S rather
-    than the whole day, so the agent can return to a topic later without saying it three times.
-    """
-    from core.agent.loop import CHATTY_REPEAT_S
+    from tinyjarvis.agent.loop import CHATTY_REPEAT_S
 
     agent = live_agent()
     now = [1000.0]
@@ -179,24 +173,16 @@ def test_live_mode_refuses_the_same_advice_again_but_lets_a_topic_come_back():
     assert again.startswith("Not sent: you already told the user this")
     assert agent.notify.call_count == 1
 
-    # Something genuinely different still goes out inside the same window.
     assert agent._notify_tool("Build broke", "The Swift release build fails on HudState.swift.") == "Sent."
     assert agent.notify.call_count == 2
 
-    # ...and the first one may be said again once the window has passed.
     now[0] += CHATTY_REPEAT_S + 1
     assert agent._notify_tool("Puffer Party Slide", "Open tinyml_poster_kankz.pptx to edit it.") == "Sent."
     assert agent.notify.call_count == 3
 
 
 def test_a_turn_holds_on_through_updates_to_the_same_window_but_drops_a_stale_one():
-    """The 1 s poll and a flat 2 s yield were fighting each other.
-
-    Measured 2026-12-02: the model needs ~5.3 s to its first output, so yielding at 2 s to every
-    update of the screen it was already describing ended 72% of turns early and finished 36%.
-    A turn now gives way at once only when the user has moved to a different window.
-    """
-    from core.agent.loop import SAME_SCREEN_YIELD_S, YIELD_S
+    from tinyjarvis.agent.loop import SAME_SCREEN_YIELD_S, YIELD_S
 
     def turning(latest, started_on):
         agent = live_agent()
@@ -210,18 +196,18 @@ def test_a_turn_holds_on_through_updates_to_the_same_window_but_drops_a_stale_on
         return agent
 
     same = turning("Safari::Puffer Party", "Safari::Puffer Party")
-    with patch("core.agent.loop.time.monotonic", return_value=10.0 + YIELD_S + 0.1):
-        same._check_stop()  # would have been cut short before
-    with patch("core.agent.loop.time.monotonic", return_value=10.0 + SAME_SCREEN_YIELD_S):
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=10.0 + YIELD_S + 0.1):
+        same._check_stop()
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=10.0 + SAME_SCREEN_YIELD_S):
         with pytest.raises(_Stop, match="new observations"):
-            same._check_stop()  # but it does not get to hold on forever
+            same._check_stop()
 
     moved = turning("iTerm::mac-streaming-agent", "Safari::Puffer Party")
-    with patch("core.agent.loop.time.monotonic", return_value=10.0 + YIELD_S - 0.1):
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=10.0 + YIELD_S - 0.1):
         moved._check_stop()
-    with patch("core.agent.loop.time.monotonic", return_value=10.0 + YIELD_S):
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=10.0 + YIELD_S):
         with pytest.raises(_Stop, match="new observations"):
-            moved._check_stop()  # the screen it is writing about is gone
+            moved._check_stop()
 
 
 def test_adaptive_same_window_yield_counts_model_work_and_keeps_urgent_interrupts():
@@ -236,8 +222,8 @@ def test_adaptive_same_window_yield_counts_model_work_and_keeps_urgent_interrupt
     agent._must_unload = False
     agent._questions = deque()
 
-    with patch("core.agent.loop.time.monotonic", return_value=100.0):
-        agent._check_stop()  # ninety elapsed seconds, mostly pacing/pauses
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=100.0):
+        agent._check_stop()
         agent._must_unload = True
         with pytest.raises(_Stop, match="unload"):
             agent._check_stop()
@@ -250,7 +236,7 @@ def test_adaptive_same_window_yield_counts_model_work_and_keeps_urgent_interrupt
         with pytest.raises(_Stop, match="new observations"):
             agent._check_stop()
         agent._latest_context_key = agent._turn_context_key
-        from core.agent.loop import SAME_SCREEN_YIELD_S
+        from tinyjarvis.agent.loop import SAME_SCREEN_YIELD_S
         agent._background_active_s = SAME_SCREEN_YIELD_S
         with pytest.raises(_Stop, match="new observations"):
             agent._check_stop()
@@ -264,8 +250,7 @@ def test_adaptive_work_clock_excludes_pacing_sleep():
     agent.sensor_interval_s = 1.0
     agent._strategy = Strategy.ECO_CRUISE
     agent._check_stop = Mock()
-    # Two 100 ms prefill chunks, separated by 400 ms of pacing each.
-    with patch("core.agent.loop.time.monotonic", side_effect=[10.1, 10.5, 10.6, 11.0]), patch("core.agent.loop.time.sleep"):
+    with patch("tinyjarvis.agent.loop.time.monotonic", side_effect=[10.1, 10.5, 10.6, 11.0]), patch("tinyjarvis.agent.loop.time.sleep"):
         agent._pace(32)
         agent._pace(32)
     assert agent._background_active_s == pytest.approx(0.2)
@@ -316,7 +301,6 @@ def test_backlog_preserves_distinct_windows_instead_of_only_last_screen():
 
 
 def test_full_blast_lets_a_background_turn_finish_instead_of_restarting_it():
-    """Yielding to every new observation threw turns away; --full-blast keeps none of that."""
     agent = live_agent()
     agent.no_backoff = True
     agent._run_deadline = None
@@ -326,26 +310,19 @@ def test_full_blast_lets_a_background_turn_finish_instead_of_restarting_it():
     agent._must_unload = False
     agent._questions = deque()
     agent._latest_context_key, agent._turn_context_key = "iTerm::other", "Safari::Slides"
-    with patch("core.agent.loop.time.monotonic", return_value=10_000.0):
-        agent._check_stop()  # even a different window, long past any yield window
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=10_000.0):
+        agent._check_stop()
 
-    # A direct question still takes precedence over background work.
     agent._questions = deque([("q1", "what am I working on?")])
-    with patch("core.agent.loop.time.monotonic", return_value=10_000.0):
+    with patch("tinyjarvis.agent.loop.time.monotonic", return_value=10_000.0):
         with pytest.raises(_Stop, match="question"):
             agent._check_stop()
 
 
 def test_full_blast_senses_on_its_own_profile_and_the_strategy_cannot_coarsen_it():
-    """"Unless the screen physically hasn't changed" has to mean what the user means by it.
-
-    `balanced` treats 90%-similar text and a dhash within 4 as unchanged, so a screen where one
-    line moved produced no observation and the agent went quiet. --full-blast pins a profile that
-    only dedups an all-but-identical screen, and the policy cannot swap it out underneath.
-    """
-    from core.agent.environment import AgentEnvironment
-    from core.control import Strategy
-    from core.env.schema import CaptureBudget
+    from tinyjarvis.agent.environment import AgentEnvironment
+    from tinyjarvis.control import Strategy
+    from tinyjarvis.env.schema import CaptureBudget
 
     blast, balanced = CaptureBudget.preset("blast"), CaptureBudget.preset("balanced")
     assert blast.dhash_threshold < balanced.dhash_threshold
@@ -361,12 +338,10 @@ def test_full_blast_senses_on_its_own_profile_and_the_strategy_cannot_coarsen_it
     env._applied_profile = None
     env.capture_profile = "blast"
 
-    # Even the strategies that would otherwise drop to low_power/minimal keep the blast profile.
     for strategy in (Strategy.FULL_BURST, Strategy.ECO_CRUISE, Strategy.TRIM_MEMORY):
         env.apply_strategy(strategy)
     assert [b.profile for b in applied] == ["blast"], "the policy coarsened sensing under --full-blast"
 
-    # Without the pin, the strategy still chooses, as before.
     env2 = AgentEnvironment.__new__(AgentEnvironment)
     picked: list[CaptureBudget] = []
     env2.screen = SimpleNamespace(set_budget=picked.append)
@@ -379,34 +354,23 @@ def test_full_blast_senses_on_its_own_profile_and_the_strategy_cannot_coarsen_it
 
 
 def test_a_composed_notification_is_not_thrown_away_at_the_tool_boundary():
-    """The second yield site was discarding almost every notification just before sending it.
-
-    `_turn` rechecks the inbox before running each tool. With a 0.5 s poll the inbox is never
-    empty by the time the model has finished writing, so in --full-blast this killed the turn
-    between composing a notification and sending it: measured 2026-12-02, 34 replies written and
-    6 sent. Both yield sites now share one rule.
-    """
     agent = live_agent()
     agent._boost = False
     agent._inbox = deque(["a newer screen"])
     agent._latest_context_key = "Safari::Slides"
     agent._turn_context_key = "Safari::Slides"
 
-    # Full blast: the tool runs, whatever is waiting.
     agent.no_backoff = True
     assert agent._should_yield_to_inbox(None) is False
     agent._latest_context_key = "iTerm::elsewhere"
     assert agent._should_yield_to_inbox(None) is False
 
-    # Otherwise: an update to the same window is not worth discarding composed advice for...
     agent.no_backoff = False
     agent._latest_context_key = "Safari::Slides"
     assert agent._should_yield_to_inbox(None) is False
-    # ...but a screen the advice can no longer be about is.
     agent._latest_context_key = "iTerm::elsewhere"
     assert agent._should_yield_to_inbox(None) is True
 
-    # An empty inbox never yields, and a direct answer is never interrupted by the screen.
     agent._inbox = deque()
     assert agent._should_yield_to_inbox(None) is False
     agent._inbox = deque(["x"])
@@ -415,7 +379,6 @@ def test_a_composed_notification_is_not_thrown_away_at_the_tool_boundary():
 
 
 class _FakeStream:
-    """Just enough StreamingLLM for `_turn`: scripted replies, and a record of what was fed."""
 
     def __init__(self, replies):
         self.replies, self.fed, self.tokens, self.pending, self.opener = list(replies), [], [], [], []
@@ -458,22 +421,16 @@ NOTIFY_CALL = (
 
 
 def test_full_blast_turn_ends_as_soon_as_a_notification_is_sent():
-    """The closing line after a sent notification only restates it, so full blast skips it.
-
-    Measured 2026-12-03 over a 180 s run: 38 generations produced 16 notifications, with
-    tick -> model output at a 3.10 s median. The journal still gets the notification body.
-    """
     agent = turn_agent(True, [NOTIFY_CALL, "a closing line restating it"])
 
     said, stopped = agent._turn("tick prompt", "tick", max_steps=2, max_tokens=140)
 
     assert not stopped
-    assert said == "Body text."              # journalled without a second generation
-    assert agent._stream.replies == ["a closing line restating it"]  # never generated
+    assert said == "Body text."
+    assert agent._stream.replies == ["a closing line restating it"]
 
 
 def test_full_blast_still_writes_a_closing_line_when_nothing_was_sent():
-    """A refused notify must not end the turn: the model still has to close it."""
     agent = turn_agent(True, [NOTIFY_CALL, "IDLE"], notify_result="Not sent: the screen has not changed")
 
     said, stopped = agent._turn("tick prompt", "tick", max_steps=2, max_tokens=140)
@@ -484,7 +441,6 @@ def test_full_blast_still_writes_a_closing_line_when_nothing_was_sent():
 
 
 def test_adaptive_mode_still_writes_its_closing_line_after_notifying():
-    """Only full blast skips the closing step; the adaptive mode is unchanged."""
     agent = turn_agent(False, [NOTIFY_CALL, "the closing line"])
 
     said, stopped = agent._turn("tick prompt", "tick", max_steps=2, max_tokens=140)
@@ -514,8 +470,6 @@ def test_live_notification_requires_exact_focus_evidence_and_blocks_narration():
     agent._in_turn = True
     agent._turn_focus = {"title": "Venue", "text": "Equipment must be inside by 18:30; doors open at 19:00."}
     refused = agent._notify_tool("Handover", "Ask Leo to bring the keys before the equipment cutoff.", evidence="Invented deadline at noon")
-    # Evidence that is long enough but appears in no captured window is refused for that reason,
-    # which is a different mistake from leaving the parameter out; both stay refusals.
     assert refused.startswith("Not sent:") and "not in any window" in refused
     assert agent._notify_tool("Handover", "Get the keys before 18:30.", evidence="too short").startswith(
         "Not sent: the `evidence` parameter was missing or too short")
@@ -534,8 +488,6 @@ def test_live_prompt_rotates_captured_windows_on_static_screen():
     agent._sent_today = Mock(return_value=[])
     first = agent._tick_prompt("tick_chatty", "unchanged")
     assert "Travel reimbursement cap" in first
-    # The foreground keeps focus for one more turn; a single deduplicated frame is not a static
-    # screen (user, 2026-12-03: the foreground screen is the default focus).
     assert "Travel reimbursement cap" in agent._tick_prompt("tick_chatty", "unchanged")
     third = agent._tick_prompt("tick_chatty", "unchanged")
     assert "role=background" in third and "Equipment inside before 18:30" in third
@@ -543,10 +495,7 @@ def test_live_prompt_rotates_captured_windows_on_static_screen():
 
 
 def test_a_locked_screen_skips_background_turns():
-    """ScreenCaptureKit cannot capture the lock screen, so every observation is title-only with
-    no text and the evidence gate refuses everything. Measured 2026-12-03: a 222 s run against a
-    locked Mac spent 47 ticks and 76 generations producing zero notifications."""
-    from core.agent.loop import LOCK_SCREEN_BUNDLE
+    from tinyjarvis.agent.loop import LOCK_SCREEN_BUNDLE
 
     agent = turn_agent(True, [])
     agent.with_llm, agent._model_loaded = True, True
@@ -660,7 +609,6 @@ def test_cached_background_source_expires_even_if_no_new_frame_arrives():
 
 
 def test_foreground_screen_is_focus_and_rotation_only_starts_when_it_stops_changing():
-    """The window the user is on wins; other windows are the fallback, not the rule."""
     agent = live_agent()
     fg = dict(captured_at=100.0, title="Messages: tinier ml", text="Demo is due Friday.",
               role="foreground", context_key="msg-a")
@@ -670,17 +618,13 @@ def test_foreground_screen_is_focus_and_rotation_only_starts_when_it_stops_chang
                 role="background", context_key="safari")
     candidates = [old_thread, side, fg]
 
-    # A screen the user just changed to is the focus, however many other windows are in range.
     assert agent._select_focus(candidates)["context_key"] == "msg-a"
 
-    # One unchanged turn keeps the foreground: a single deduplicated frame is not a static screen.
     assert agent._select_focus(candidates)["context_key"] == "msg-a"
 
-    # Still unchanged after that: fall back to the others, and do not sit on one of them.
     picked = {agent._select_focus(candidates)["context_key"] for _ in range(4)}
     assert picked == {"msg-b", "safari"}, picked
 
-    # The foreground changing again takes focus straight back.
     fg2 = dict(fg, captured_at=140.0, text="Demo moved to Monday.")
     assert agent._select_focus([old_thread, side, fg2])["context_key"] == "msg-a"
 
@@ -694,18 +638,15 @@ def test_focus_falls_back_to_rotation_when_no_window_is_foreground():
 
 
 def test_quote_survives_ocr_damage_but_never_a_changed_number():
-    """OCR noise is forgiven; a drifted digit is not, because that is what would mislead."""
-    from core.agent.loop import _quotes, _flat
+    from tinyjarvis.agent.loop import _quotes, _flat
     captured = _flat("for code2tutorial j core abstractions, simplified code examples, diagrams, ordered")
     assert _quotes(_flat("code2tutorial core abstractions, simplified code examples, diagrams, ordered"), captured)
 
     priced = _flat("TOTAL PAYABLE: $340. This replaces the earlier estimate of $250 entirely.")
     assert _quotes(_flat("TOTAL PAYABLE: $340. This replaces the earlier estimate of $250 entirely."), priced)
-    # One digit changed: same shape, same wording, different fact.
     assert not _quotes(_flat("TOTAL PAYABLE: $340. This replaces the earlier estimate of $260 entirely."), priced)
     assert not _quotes(_flat("TOTAL PAYABLE: $840. This replaces the earlier estimate of $250 entirely."), priced)
 
-    # An unrelated sentence of similar length is still refused.
     assert not _quotes(_flat("the loading dock closes at 18:30 and equipment must be inside"), priced)
 
 
@@ -721,7 +662,6 @@ def test_an_idle_turn_routed_through_notify_is_not_shown_to_the_user():
 
 
 def test_the_same_point_cited_to_two_windows_is_still_a_repeat():
-    """Attribution must not dilute the novelty check; it is not part of what the agent said."""
     agent = live_agent()
     agent._in_turn = True
     agent.clock = lambda: 1000.0
@@ -741,29 +681,25 @@ def test_the_same_point_cited_to_two_windows_is_still_a_repeat():
 
 
 def test_already_quoted_lines_move_aside_so_one_window_yields_new_points():
-    """A window is not exhausted after one notification; the unused part comes first."""
     agent = live_agent()
     window = dict(title="Docs", context_key="docs", captured_at=0.0, role="foreground",
                   text="The dock closes at 18:30.\nThe AV total is $340.\nMara holds the keys.")
     agent._used_passages = {}
-    assert agent._unused_first(window) == window["text"]  # nothing used yet: unchanged
+    assert agent._unused_first(window) == window["text"]
 
     agent._used_passages["docs"] = deque(["the dock closes at 18:30."])
     shown = agent._unused_first(window)
     assert shown.index("$340") < shown.index("18:30"), shown
     assert "already used" in shown
-    # Nothing is hidden: a consequence needing the spent line can still be drawn.
     assert "18:30" in shown and "Mara holds the keys" in shown
 
-    # Every line used: fall back to the plain text rather than showing an empty window.
     agent._used_passages["docs"] = deque(["the dock closes at 18:30.", "the av total is $340.",
                                           "mara holds the keys."])
     assert agent._unused_first(window) == window["text"]
 
 
 def test_the_hud_can_turn_policy_enforcement_on_and_off(tmp_path):
-    """The HUD writes control/policy.request; the agent picks it up between turns."""
-    from core.control import Strategy
+    from tinyjarvis.control import Strategy
     agent = live_agent()
     agent.state_dir = tmp_path
     agent.trace = Mock()
@@ -775,7 +711,6 @@ def test_the_hud_can_turn_policy_enforcement_on_and_off(tmp_path):
     (control / "policy.request").write_text("off")
     agent._poll_policy_request()
     assert agent.enforce_policy is False
-    # Turning it off must not leave the agent stuck in the paused strategy it backed off into.
     assert agent._strategy == Strategy.FULL_BURST
     assert not (control / "policy.request").exists(), "request should be consumed"
 
@@ -783,15 +718,13 @@ def test_the_hud_can_turn_policy_enforcement_on_and_off(tmp_path):
     agent._poll_policy_request()
     assert agent.enforce_policy is True
 
-    # Anything else is refused rather than guessed at, and leaves the setting alone.
     (control / "policy.request").write_text("maybe")
     agent._poll_policy_request()
     assert agent.enforce_policy is True
 
 
 def test_a_policy_paused_agent_says_so_once_per_reason():
-    """A paused agent used to be silent in the trace, looking exactly like a broken one."""
-    from core.control import Strategy
+    from tinyjarvis.control import Strategy
     agent = live_agent()
     agent.trace = Mock()
     agent.with_llm = True

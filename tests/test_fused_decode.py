@@ -1,4 +1,4 @@
-"""Opt-in fused decode path (core/harness/fused_decode.py) vs the stock mlx-lm layers."""
+"""Opt-in fused decode path (tinyjarvis/harness/fused_decode.py) vs the stock mlx-lm layers."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import pytest
 from mlx_lm.models.cache import ArraysCache
 from mlx_lm.models.qwen3_5 import DecoderLayer, TextModelArgs
 
-from core.harness import fused_decode
+from tinyjarvis.harness import fused_decode
 
 
 def _args():
@@ -40,14 +40,14 @@ def _layer():
 
 @pytest.fixture(scope="module")
 def layers():
-    ref, layer = _layer(), _layer()  # same seed -> identical weights
+    ref, layer = _layer(), _layer()
     fused_decode.install_fused_decode(_Holder([layer]))
     return ref, layer
 
 
 def _run(layer, xs):
     cache = ArraysCache(size=2)
-    outs = [layer(x, None, cache) for x in xs]  # GDN layers take the SSM mask, None without padding
+    outs = [layer(x, None, cache) for x in xs]
     mx.eval(outs, cache[0], cache[1])
     return outs, cache
 

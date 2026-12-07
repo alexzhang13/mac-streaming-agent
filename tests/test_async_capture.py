@@ -5,13 +5,13 @@ import time
 from dataclasses import replace
 from types import SimpleNamespace
 
-from core.agent.capture import AsyncScreenCapture
-from core.agent.environment import AgentEnvironment
-from core.control import Strategy
-from core.control.policy import NormalizedPressure, PolicyDecision
-from core.env import CaptureBudget, Observation
-from core.env.store import ObservationStore
-from core.memory import MemoryFolder
+from tinyjarvis.agent.capture import AsyncScreenCapture
+from tinyjarvis.agent.environment import AgentEnvironment
+from tinyjarvis.control import Strategy
+from tinyjarvis.control.policy import NormalizedPressure, PolicyDecision
+from tinyjarvis.env import CaptureBudget, Observation
+from tinyjarvis.env.store import ObservationStore
+from tinyjarvis.memory import MemoryFolder
 
 
 def until(predicate, timeout=2):
@@ -90,7 +90,7 @@ def test_poll_and_budget_changes_do_not_wait_for_blocked_capture_and_close_cance
     screen = holder[0]
     try:
         assert worker.status()["in_flight"]
-        assert worker.poll() == ()  # would hang here if observe held the queue lock
+        assert worker.poll() == ()
         worker.set_budget(CaptureBudget.preset("minimal"))
         assert worker.budget.profile == "minimal"
         assert not screen.release.is_set()
@@ -99,7 +99,7 @@ def test_poll_and_budget_changes_do_not_wait_for_blocked_capture_and_close_cance
     assert screen.cancelled.is_set() and screen.closed.is_set()
     assert not worker.status()["running"]
     assert worker.status()["shutdown_timed_out"] is False
-    assert worker.poll() == ()  # close cannot accidentally restart the worker
+    assert worker.poll() == ()
 
 
 def test_capture_keeps_running_without_consumer_and_queue_is_bounded(tmp_path):
@@ -116,7 +116,6 @@ def test_capture_keeps_running_without_consumer_and_queue_is_bounded(tmp_path):
         assert holder[0].owner != threading.get_ident()
     finally:
         worker.close()
-    # Every captured frame was persisted by its SQLite owner, including queue overflow.
     with sqlite3.connect(db) as connection:
         assert connection.execute("select count(*) from observations").fetchone()[0] >= 5
     assert holder[0].closed.is_set()
@@ -172,7 +171,6 @@ def test_environment_drains_results_between_capture_ticks_and_logs_on_consumer(t
     with AgentEnvironment(sensors=sensors, policy=policy, memory=memory, capture_factory=factory) as env:
         assert env.step().observation is None
         until(lambda: holder and holder[0].entered.is_set())
-        # Control/sensor step still returns while capture is blocked.
         assert env.step(observe_screen=False).observation is None
         holder[0].release.set()
         until(lambda: env.capture_status["queued"] > 0)

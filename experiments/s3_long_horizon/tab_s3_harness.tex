@@ -1,0 +1,14 @@
+\begin{tabular}{@{}l cc cccc rr@{}}
+\toprule
+ & \multicolumn{2}{c}{\textbf{Prompted to look up}} & \multicolumn{4}{c}{\textbf{Must remember unprompted}} & \multicolumn{2}{c}{\textbf{Cost}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-7}\cmidrule(l){8-9}
+\textbf{Agent} & EMem & ProAgent & OOLONG & MT-Eval & MAB & $\tau^2$ & GiB & tok/s \\
+\midrule
+Full context (ReAct) & 67.0 & 69.7 & 27.6 & 84.2 & 71.3 & 44.0 & 12.4 & 15 \\
+\quad + search + code & 78.1 & 58.5 & 33.6 & 81.1 & 68.3 & 40.0 & 12.5 & 15 \\
+\midrule
+StreamingLLM(16K) & 35.4 & 72.7 & 34.3 & 76.6 & 53.8 & 26.0 & 3.9 & 40 \\
+\quad + search & 52.3 & 69.8 & 27.9 & 68.7 & 51.6 & 44.0 & 3.8 & 40 \\
+\quad + search + code \textbf{(ours)} & 76.8 & 55.5 & 23.1 & 67.1 & 54.4 & 28.0 & 3.8 & 40 \\
+\bottomrule
+\end{tabular}

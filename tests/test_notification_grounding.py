@@ -1,5 +1,5 @@
 import pytest
-from core.agent.grounding import calculate
+from tinyjarvis.agent.grounding import calculate
 
 
 @pytest.mark.parametrize("expression,result", [("540 / 8",67.5),("540 / 45",12),("(17*60+15)-(16*60+40)",35)])

@@ -4,9 +4,9 @@ from unittest.mock import patch
 
 import pytest
 
-from core.agent.loop import TinyJarvisAgent
-from core.agent.tools import Toolbox
-from core.memory import FolderIndex, MemoryFolder
+from tinyjarvis.agent.loop import TinyJarvisAgent
+from tinyjarvis.agent.tools import Toolbox
+from tinyjarvis.memory import FolderIndex, MemoryFolder
 
 
 @pytest.mark.parametrize("steps", ["tick_new", "tick_stalled"])
@@ -21,14 +21,11 @@ def test_background_prompt_keeps_memory_on_disk_and_retrieves_only_on_demand(tmp
     agent._on_screen = deque()
     news = "The last 2 [OBS] messages are new."
 
-    # Prompt construction must not read stored notes. Supply empty notification metadata.
     with patch.object(agent, "_sent_today", return_value=[]), patch.object(
         folder, "read", side_effect=AssertionError("memory was read")
     ), patch("pathlib.Path.glob", side_effect=AssertionError("topics were listed")), patch(
         "pathlib.Path.read_text", autospec=True
     ) as read_text:
-        # Load only prompt templates; fail if code tries to read the memory directory.
-        # Use built-in open because Path.read_text is patched for this check.
         def template_only(path, *args, **kwargs):
             assert path.parent.name == "prompts", path
             with open(path) as file:

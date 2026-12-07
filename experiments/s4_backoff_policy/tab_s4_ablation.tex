@@ -1,0 +1,13 @@
+\begin{tabular}{l r r r r r r r r}
+\toprule
+Agent & Late frames/s & BW lost (\%) & Build (\%) & Notes/min, idle & Extra W, idle & Die $^\circ$C, idle & Switches/min & Pause (s) \\
+\midrule
+No agent & 0.0 & 0 & 0 & 0 & 0 & 55 & -- & -- \\
+Unthrottled & +59.0 & +21 & +36 & 88 & +39 & 95 & -- & -- \\
+Oracle pause & 0.0 & +1 & +8 & 87 & +34 & 88 & -- & -- \\
+TinyJarvis (ours) & +0.3 & +1 & +4 & 27 & +13 & 75 & 3.6 & 1.4 \\
+No per-app GPU time & +13.0 & +1 & +5 & 25 & +12 & 75 & 7.9 & 0.8 \\
+No heat rule & +0.4 & +1 & +7 & 70 & +30 & 87 & 1.5 & 1.2 \\
+No slow recovery & +0.4 & +1 & +6 & 38 & +17 & 77 & 16.2 & 0.9 \\
+\bottomrule
+\end{tabular}

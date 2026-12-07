@@ -1,17 +1,4 @@
-"""A stalled or broken screen observer must never stop the agent loop.
-
-Two regressions, in the order they happened on 2026-12-02:
-
-1. `MacObserverClient._call` did an unbounded `readline()` on the Swift daemon from the
-   agent's single main thread. When the daemon stalled in ScreenCaptureKit / Vision / AX,
-   the whole loop froze at 0% CPU -- no ticks, no notifications, no HUD updates, nothing
-   in the log.
-2. Bounding that read fixed the freeze but turned it into a crash: the `MacObserverError`
-   unwound through `observe()` -> `env.step()` -> `tick()` -> `run()` and ended the process
-   with `MacObserver daemon did not answer 'ocr_window' within 8s`.
-
-Losing the screen text for one tick is the correct cost. The loop keeps running.
-"""
+"""A stalled or broken screen observer must never stop the agent loop."""
 
 from __future__ import annotations
 
@@ -21,15 +8,14 @@ import time
 
 import pytest
 
-from core.env.observer import MacObserverClient, MacObserverError
+from tinyjarvis.env.observer import MacObserverClient, MacObserverError
 
 
 class _HangingProc:
-    """A daemon that accepts a request and never answers."""
 
     def __init__(self):
         self.stdin = self
-        self.stdout = self  # present but never produces a line
+        self.stdout = self
         self.stderr = self
         self.written: list[str] = []
         self.killed = False
@@ -55,7 +41,7 @@ def _client_with_hanging_daemon(timeout_s: float = 0.2) -> MacObserverClient:
     client.REPLY_TIMEOUT_S = timeout_s
     client.OCR_TIMEOUT_S = timeout_s
     client._proc = _HangingProc()
-    client._replies = queue.Queue()  # nothing will ever arrive
+    client._replies = queue.Queue()
     return client
 
 
@@ -71,8 +57,6 @@ def test_a_silent_daemon_raises_instead_of_blocking_forever():
 
 
 def test_ocr_gets_a_longer_deadline_than_cheap_calls():
-    # Capture + Vision OCR is in a different class from a window-list query. One shared 8 s
-    # bound made OCR time out on a loaded Mac during ordinary use.
     assert MacObserverClient.OCR_TIMEOUT_S > MacObserverClient.REPLY_TIMEOUT_S
 
 
@@ -85,8 +69,7 @@ def test_a_recycled_daemon_leaves_no_stale_replies():
 
 
 def test_the_agent_environment_survives_any_observer_failure():
-    """The outer net in AgentEnvironment.step: sensing is the least important thing it does."""
-    from core.agent.environment import AgentEnvironment
+    from tinyjarvis.agent.environment import AgentEnvironment
 
     class _ExplodingScreen:
         budget = type("B", (), {"poll_interval_s": 1.0})()
@@ -103,20 +86,18 @@ def test_the_agent_environment_survives_any_observer_failure():
 
     env = AgentEnvironment(screen=_ExplodingScreen(), enable_screen=True, persist_history=False)
     try:
-        snap = env.step(observe_screen=True)  # must not raise
+        snap = env.step(observe_screen=True)
     finally:
         env.sensors.close()
 
     assert snap.observation is None
     assert env.observe_failures == 1
     assert "did not answer" in (env.last_observe_error or "")
-    # And the rest of the tick still did its job.
     assert snap.metrics is not None and snap.decision is not None
 
 
 def test_a_capture_failure_degrades_the_observation_rather_than_dropping_it():
-    """An OCR timeout costs the screen text, not the window title and AX scrape."""
-    from core.env.environment import MacEnvironment
+    from tinyjarvis.env.environment import MacEnvironment
 
     calls: list[int] = []
 
@@ -139,8 +120,7 @@ def test_a_capture_failure_degrades_the_observation_rather_than_dropping_it():
 
 
 def test_repeated_capture_failures_stop_the_agent_paying_the_deadline_every_poll():
-    """Capture runs on the agent's only thread, so retrying a broken daemon starves the loop."""
-    from core.env.environment import MacEnvironment
+    from tinyjarvis.env.environment import MacEnvironment
 
     calls: list[int] = []
 
@@ -165,8 +145,7 @@ def test_repeated_capture_failures_stop_the_agent_paying_the_deadline_every_poll
 
 
 def test_a_refused_tcc_grant_also_opens_the_breaker():
-    """A denied capture returns an error field rather than raising, and costs just as much."""
-    from core.env.environment import MacEnvironment
+    from tinyjarvis.env.environment import MacEnvironment
 
     calls: list[int] = []
 
@@ -189,7 +168,7 @@ def test_a_refused_tcc_grant_also_opens_the_breaker():
 
 
 def test_a_good_capture_closes_the_breaker_again():
-    from core.env.environment import MacEnvironment
+    from tinyjarvis.env.environment import MacEnvironment
 
     state = {"fail": True}
 
@@ -314,9 +293,9 @@ def test_cancellation_during_process_start_does_not_leave_a_new_daemon(monkeypat
     proc = _CancellableProc()
     monkeypatch.setattr(client, "ensure_binary", lambda: "/fake/observer")
     def spawn(*_, **__):
-        client.cancel_pending()  # request lock is held, but process not assigned yet
+        client.cancel_pending()
         return proc
-    monkeypatch.setattr("core.env.observer.subprocess.Popen", spawn)
+    monkeypatch.setattr("tinyjarvis.env.observer.subprocess.Popen", spawn)
     with pytest.raises(MacObserverError, match="cancelled"):
         client._call({"cmd": "snapshot"})
     assert proc.dead.is_set()
@@ -324,19 +303,11 @@ def test_cancellation_during_process_start_does_not_leave_a_new_daemon(monkeypat
 
 
 def test_the_daemon_exits_when_its_agent_dies_even_mid_request():
-    """A stalled daemon used to outlive the agent and keep burning CPU.
-
-    The daemon normally notices its agent through EOF on stdin, but capture and Vision OCR run on
-    the same loop, so a request that stalls -- which a refused screen-recording grant causes --
-    never returns to `readLine`. Two such daemons were found reparented to launchd at ~17% CPU
-    each. The parent is now watched on its own thread. SIGKILL here on purpose: no cleanup code
-    of ours gets to run, so this tests the daemon's own behaviour and nothing else.
-    """
     import subprocess
     import sys
     import time
 
-    from core.env.observer import DEFAULT_BINARY
+    from tinyjarvis.env.observer import DEFAULT_BINARY
 
     if not DEFAULT_BINARY.exists():
         pytest.skip("MacObserver release binary is not built")
@@ -369,36 +340,25 @@ def test_the_daemon_exits_when_its_agent_dies_even_mid_request():
 
 
 def test_the_capture_breaker_recovers_fast_from_a_hiccup_and_still_gives_up_on_a_broken_grant():
-    """A flat 120 s breaker turned one transient failure into two minutes of silence.
-
-    Measured 2026-12-02: a 180 s --full-blast run produced 2 observations and 1 notification
-    after a single `capture_failed` (two agents were capturing at once). The backoff now starts
-    at CAPTURE_BACKOFF_S and doubles, so a hiccup costs seconds while a genuinely refused grant
-    still reaches the ceiling and stops costing the loop its deadline every poll.
-    """
-    from core.env.environment import MacEnvironment
+    from tinyjarvis.env.environment import MacEnvironment
 
     env = MacEnvironment.__new__(MacEnvironment)
     env.capture_failures = 0
     env._capture_blocked_until = 0.0
     env.last_capture_error = None
 
-    # Just past the threshold: the first backoff is short, not the ceiling.
     env._consecutive_capture_failures = MacEnvironment.CAPTURE_FAILURES_BEFORE_BACKOFF
     assert env._capture_backoff_s() == MacEnvironment.CAPTURE_BACKOFF_S
     assert MacEnvironment.CAPTURE_BACKOFF_S <= 10.0, "a hiccup must not silence the agent for long"
 
-    # It doubles while failures keep coming...
     env._consecutive_capture_failures += 1
     assert env._capture_backoff_s() == MacEnvironment.CAPTURE_BACKOFF_S * 2
     env._consecutive_capture_failures += 1
     assert env._capture_backoff_s() == MacEnvironment.CAPTURE_BACKOFF_S * 4
 
-    # ...and is capped, so a refused grant is not retried forever at ever longer intervals.
     env._consecutive_capture_failures += 50
     assert env._capture_backoff_s() == MacEnvironment.CAPTURE_BACKOFF_MAX_S
 
-    # A good capture closes it, so the next hiccup starts short again.
     class _Ok:
         def ocr_window(self, window_id, **_):
             return {"text": "back", "char_count": 4}

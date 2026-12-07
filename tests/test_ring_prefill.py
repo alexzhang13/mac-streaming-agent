@@ -6,9 +6,9 @@ import mlx.core as mx
 import mlx.nn as nn
 import pytest
 
-from core.harness import streaming
-from core.harness.ring_prefill import HKV, HQ, D, nax_available
-from core.harness.streaming import RingSinkCache
+from tinyjarvis.harness import streaming
+from tinyjarvis.harness.ring_prefill import HKV, HQ, D, nax_available
+from tinyjarvis.harness.streaming import RingSinkCache
 
 pytestmark = pytest.mark.skipif(not nax_available(), reason="needs a GPU with neural accelerators (M5+)")
 
@@ -56,21 +56,19 @@ def _reference_f32(c: RingSinkCache, rope, q):
 @pytest.mark.parametrize(
     "cap,keep,prefill,L",
     [
-        (8192, 64, 8192 + 2500, 17),  # wrapped ring, odd chunk
-        (8192, 64, 8192 + 2500, 300),  # wrapped, several query tiles, NS small
-        (16384, 256, 3000, 64),  # partially filled, unwrapped
-        (8192, 512, 100, 600),  # chunk starts inside the sink and crosses into the window
-        (1000, 8, 5000, 33),  # non-specialized capacity (generic ring writes), many wraps
-        (8192, 64, 0, 2),  # first chunk on an empty ring
+        (8192, 64, 8192 + 2500, 17),
+        (8192, 64, 8192 + 2500, 300),
+        (16384, 256, 3000, 64),
+        (8192, 512, 100, 600),
+        (1000, 8, 5000, 33),
+        (8192, 64, 0, 2),
     ],
 )
 def test_nax_prefill_matches_reference(kv_mode, cap, keep, prefill, L):
     c, rope = _cache(kv_mode, cap, keep, prefill, seed=cap + L)
     q = _chunk(c, rope, L)
     assert streaming.NAX_PREFILL_ENABLED
-    out = c.attend(q, scale=D**-0.5, mask="causal")  # kernel path
-    # The kernel consumed the in-place ring write's dependency token; evaluate it before anything
-    # else reads the ring, or MLX may schedule those reads ahead of the write.
+    out = c.attend(q, scale=D**-0.5, mask="causal")
     mx.eval(out)
     assert out.shape == (1, HQ, L, D) and out.dtype == mx.bfloat16
     ref = _reference_f32(c, rope, q)
@@ -78,8 +76,6 @@ def test_nax_prefill_matches_reference(kv_mode, cap, keep, prefill, L):
     assert err.max().item() < 2e-2, err.max().item()
     assert err.mean().item() < 1e-3, err.mean().item()
 
-    # and its error stays at the level of the old materializing path (both are ~1 bf16 ulp; the Q8
-    # kernel's half-precision P o s^V product measured up to ~2x the old path's mean error)
     c.use_nax_prefill = False
     old = c.attend(q, scale=D**-0.5, mask="causal")
     old_err = mx.abs(old.astype(mx.float32) - ref).mean().item()
@@ -90,7 +86,7 @@ def test_explicit_mask_falls_back():
     c, rope = _cache("bf16", 8192, 64, 3000, seed=1)
     q = _chunk(c, rope, 16)
     mask = mx.ones((16, c.offset), dtype=mx.bool_)
-    out = c.attend(q, scale=D**-0.5, mask=mask)  # array mask -> materializing path
+    out = c.attend(q, scale=D**-0.5, mask=mask)
     assert out.shape == (1, HQ, 16, D)
 
 
@@ -104,4 +100,4 @@ def test_no_extra_memory_on_kernel_path():
     mx.reset_peak_memory()
     mx.eval(c.attend(q, scale=D**-0.5, mask="causal"))
     extra_mib = (mx.get_peak_memory() - base) / 2**20
-    assert extra_mib < 16, extra_mib  # the materializing path needs ~200 MiB here
+    assert extra_mib < 16, extra_mib

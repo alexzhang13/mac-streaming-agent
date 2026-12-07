@@ -1,19 +1,6 @@
 """Offline tests for the paper-ablation harness pieces (no model loaded)."""
 
-import re
-
-from experiments.benchmarks.streaming_suite import ablation_name, summarize_feed_timing
-from experiments.benchmarks.streaming_suite._env_compat import Observation, format_for_stream
-
-
-def test_obs_header_matches_agent_parser():
-    obs = Observation(ts=1_764_406_800.0, app_name="Crafter", bundle_id="b", window_id=1, window_title="Seed 1 — Step 3",
-                      scraper="s", extraction_method="m", context_key="k", text="Step 3 | Action: NOOP" * 100)
-    out = format_for_stream(obs, max_body_chars=50)
-    header = out.splitlines()[0]
-    # the regex TinyJarvisAgent._seen uses to find the window a logged passage came from
-    assert re.match(r"\[OBS (\d{4}-\d\d-\d\d)T(\d\d:\d\d)\S*\] (.*)", header)
-    assert out.splitlines()[1].endswith("…") and len(out.splitlines()[1]) <= 52
+from benchmark.long_horizon import ablation_name, summarize_feed_timing
 
 
 def test_summarize_feed_timing_splits_decode_and_prefill():
@@ -32,7 +19,7 @@ def test_ablation_names():
 
 
 def test_multiturn_scorers():
-    from experiments.benchmarks.streaming_suite.multiturn_bench import _cls_score, _split, mab_score, oolong_score
+    from benchmark.long_horizon.multiturn_bench import _cls_score, _split, mab_score, oolong_score
 
     num = {"answer": "[261]", "answer_type": "ANSWER_TYPE.NUMERIC"}
     assert oolong_score(num, "Answer: 261")[0] == 1.0
@@ -51,13 +38,11 @@ def test_multiturn_scorers():
 
 
 def test_tau2_server_scores_gold_and_empty():
-    """τ²-airline via τ²'s own evaluator: gold actions (args as text, as the model writes them) score 1; an empty
-    conversation fails tasks that need a DB change. Skipped when tau2-bench is not installed."""
     import json
 
     import pytest
 
-    from experiments.benchmarks.streaming_suite.airline_bench import TAU2_DIR, Tau2Env
+    from benchmark.long_horizon.airline_bench import TAU2_DIR, Tau2Env
 
     if not (TAU2_DIR / ".venv" / "bin" / "python").is_file():
         pytest.skip("tau2-bench not installed")
@@ -76,10 +61,3 @@ def test_tau2_server_scores_gold_and_empty():
         assert env(cmd="evaluate", termination="user_stop")["reward"] == 1.0
     finally:
         env.close()
-
-
-def test_tau2_ext_units():
-    from experiments.benchmarks.streaming_suite.paper_report import ext_units
-
-    data = {"samples": [{"task_id": "0", "trivial": True, "reward": 1.0}, {"task_id": "7", "trivial": False, "reward": 0.0}]}
-    assert ext_units("tau2", data) == {"0": ("trivial", 1.0), "7": ("non-trivial", 0.0)}

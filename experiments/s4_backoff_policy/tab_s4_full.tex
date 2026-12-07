@@ -1,0 +1,15 @@
+\begin{tabular}{l rrrr}
+\toprule
+Agent & Renderer late frames/s & Memory bandwidth (\%) & Build time (\%) & UI wake-ups (pp) \\
+\midrule
+Agent unthrottled & +56 \scriptsize[+51, +61] & +27 \scriptsize[+22, +31] & +60 \scriptsize[+34, +87] & -0.0 \scriptsize[-0.0, +0.0] \\
+OS priority: background thread & +51 \scriptsize[+45, +58] & +33 \scriptsize[+31, +35] & +74 \scriptsize[+48, +100] & +0.0 \scriptsize[-0.1, +0.1] \\
+OS priority: background process & +38 \scriptsize[+25, +51] & +28 \scriptsize[+21, +35] & +27 \scriptsize[+13, +42] & +0.0 \scriptsize[-0.0, +0.1] \\
+Agent loaded, idle & -0.0 \scriptsize[-0.1, +0.0] & -0.1 \scriptsize[-1.4, +1.1] & -3.6 \scriptsize[-9.8, +2.6] & +0.0 \scriptsize[-0.0, +0.0] \\
+Fixed throttle: 20\% on & +5.5 \scriptsize[+5.3, +5.6] & +6.2 \scriptsize[+3.3, +9.1] & +1 \scriptsize[-10, +12] & +0.0 \scriptsize[-0.0, +0.0] \\
+Fixed throttle: 5\% on & +0.8 \scriptsize[+0.3, +1.4] & +1.0 \scriptsize[-3.0, +5.0] & -2 \scriptsize[-11, +7] & +0.0 \scriptsize[-0.0, +0.0] \\
+Pause if machine busy & +6 \scriptsize[-2, +15] & -0.4 \scriptsize[-2.7, +2.0] & +0.9 \scriptsize[-8.2, +9.9] & +0.0 \scriptsize[-0.0, +0.0] \\
+TinyJarvis, no per-app GPU time & +25 \scriptsize[+10, +40] & -0.2 \scriptsize[-2.6, +2.1] & -0.3 \scriptsize[-9.5, +8.9] & +0.0 \scriptsize[-0.0, +0.0] \\
+TinyJarvis (ours) & +0.2 \scriptsize[-0.1, +0.5] & +0.7 \scriptsize[-3.7, +5.2] & +0 \scriptsize[-10, +10] & +0.0 \scriptsize[-0.0, +0.0] \\
+\bottomrule
+\end{tabular}

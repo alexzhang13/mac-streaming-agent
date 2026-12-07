@@ -1,11 +1,10 @@
 import mlx.core as mx
 import pytest
 
-from core.runtime.loading import read_header, stream_tensors
+from tinyjarvis.runtime.loading import read_header, stream_tensors
 
 
 class CountingFile:
-    """Wraps a file and records the size of every read."""
 
     def __init__(self, f):
         self.f, self.reads = f, []

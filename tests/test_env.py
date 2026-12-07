@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from core.env import (
+from tinyjarvis.env import (
     BaseScraper,
     CaptureBudget,
     ChangeDetector,
@@ -70,14 +70,13 @@ def test_privacy_denylist_and_secret_redaction():
     assert "[REDACTED:GITHUB_TOKEN]" in redacted
     assert "[REDACTED:AWS_ACCESS_KEY]" in redacted
     assert "[REDACTED:SSN]" in redacted
-    assert "1795969299017531" in redacted  # non-Luhn timestamp preserved
+    assert "1795969299017531" in redacted
 
 
 def test_two_stage_dedup_and_delta_extraction():
     cd = ChangeDetector(text_similarity_threshold=0.85)
     t0 = 1000.0
 
-    # First observation of window 1 -> not deduped
     dedup, reason, delta = cd.evaluate(
         window_id=1,
         context_key="Safari::Docs",
@@ -90,7 +89,6 @@ def test_two_stage_dedup_and_delta_extraction():
     assert not dedup and reason is None and "Line one" in delta
     assert cd.prev_dhash(1) == "0011223344556677"
 
-    # Second poll with unchanged pixels -> deduped by dHash
     dedup, reason, delta = cd.evaluate(
         window_id=1,
         context_key="Safari::Docs",
@@ -102,7 +100,6 @@ def test_two_stage_dedup_and_delta_extraction():
     )
     assert dedup and reason == "dhash_unchanged" and delta == ""
 
-    # User scrolled: 1 new line added, 3 original lines remain -> low enough similarity emits delta
     dedup, reason, delta = cd.evaluate(
         window_id=1,
         context_key="Safari::Docs",
@@ -114,13 +111,12 @@ def test_two_stage_dedup_and_delta_extraction():
     )
     assert not dedup
     assert "Brand new paragraph about StreamingLLM" in delta
-    assert "Line one" not in delta  # Only delta lines emitted!
+    assert "Line one" not in delta
 
 
 def test_builtin_scrapers_and_custom_registration():
     budget = CaptureBudget.preset("balanced")
 
-    # Browser
     w_safari = _win(
         app="Safari",
         bundle="com.apple.Safari",
@@ -137,7 +133,6 @@ def test_builtin_scrapers_and_custom_registration():
     assert res.structured["domain"] == "bdash.net.nz"
     assert "Seatbelt" in res.text
 
-    # IDE
     w_cursor = _win(
         app="Cursor",
         bundle="com.todesktop.230313mzl4w4u92",
@@ -150,9 +145,8 @@ def test_builtin_scrapers_and_custom_registration():
     assert res_ide.structured["active_file"] == "streaming.py"
     assert res_ide.structured["workspace"] == "mac-streaming-agent"
     assert res_ide.structured["unsaved"] is True
-    assert "12\n" not in res_ide.text  # gutter line number stripped
+    assert "12\n" not in res_ide.text
 
-    # Slack
     w_slack = _win(
         app="Slack",
         bundle="com.tinyspeck.slackmacgap",
@@ -164,7 +158,6 @@ def test_builtin_scrapers_and_custom_registration():
     assert res_slack.structured["workspace"] == "MIT"
     assert res_slack.structured["unread_count"] == 1
 
-    # Preview
     w_prev = _win(
         app="Preview",
         bundle="com.apple.Preview",
@@ -174,7 +167,6 @@ def test_builtin_scrapers_and_custom_registration():
     assert res_prev.scraper_name == "notes_knowledge"
     assert res_prev.structured["page_num"] == 2 and res_prev.structured["page_total"] == 6
 
-    # Generic fallback for unknown app
     w_other = _win(app="Figma", bundle="com.figma.Desktop", title="TinyJarvis Wireframe")
     res_other = DEFAULT_REGISTRY.resolve(w_other).scrape(
         ScrapeContext(window=w_other, budget=budget, ocr_data={"text": "Menu Bar Icon Concept", "recognition_level": "fast"})
@@ -182,7 +174,6 @@ def test_builtin_scrapers_and_custom_registration():
     assert res_other.scraper_name == "generic_fallback"
     assert "Menu Bar Icon Concept" in res_other.text
 
-    # Custom scraper plugin override on isolated registry
     class FigmaScraper(BaseScraper):
         name = "figma"
         priority = 60
@@ -198,7 +189,7 @@ def test_builtin_scrapers_and_custom_registration():
             )
 
     reg = ScraperRegistry()
-    reg.register(DEFAULT_REGISTRY.resolve(w_other))  # generic fallback
+    reg.register(DEFAULT_REGISTRY.resolve(w_other))
     reg.register(FigmaScraper())
     assert reg.resolve(w_other).name == "figma"
 
@@ -223,7 +214,6 @@ def test_store_fts5_sessions_and_rlm_tools(tmp_path: Path):
     )
     store.record(o1)
 
-    # Deduped tick extends session duration without bloating observations table
     o1_dup = Observation(
         ts=t0 + 12,
         app_name="Safari",
@@ -261,7 +251,6 @@ def test_store_fts5_sessions_and_rlm_tools(tmp_path: Path):
     assert len(hits_code) == 1
     assert hits_code[0]["structured"]["active_file"] == "streaming.py"
 
-    # Explicit OR queries and multi-word BM25 fallback must return cross-doc hits
     hits_or = store.search_fts("SinkCache OR attention")
     assert len(hits_or) == 2
     hits_fallback = store.search_fts("SinkCache nonexistentword")
@@ -269,7 +258,7 @@ def test_store_fts5_sessions_and_rlm_tools(tmp_path: Path):
 
     tl = store.timeline()
     assert len(tl) == 2
-    assert tl[0]["duration_s"] >= 11.9  # Deduped tick extended Safari dwell time!
+    assert tl[0]["duration_s"] >= 11.9
     assert "Safari" in format_timeline(tl)
 
     stream_block = format_for_stream(o2)
@@ -280,7 +269,6 @@ def test_store_fts5_sessions_and_rlm_tools(tmp_path: Path):
     assert len(jsonl.read_text().splitlines()) == 2
     store.close()
 
-    # Check RLM tools wrapper via MacEnvironment
     env = MacEnvironment(db_path=db_path, persist=True)
     tools = env.rlm_tools()
     assert len(tools["search_history"]("SinkCache")) == 1
@@ -294,13 +282,13 @@ def test_live_native_mac_observer_snapshot():
         assert isinstance(perms.screen_recording, bool)
         snap = client.snapshot()
         assert snap["elapsed_ms"] < 500
-        assert snap["process_rss_bytes"] < 60_000_000  # < 60 MB before Vision models load
+        assert snap["process_rss_bytes"] < 60_000_000
         assert isinstance(snap["windows"], list)
 
 
 def test_background_rotation_is_bounded_private_and_does_not_read_wrong_ax_window(monkeypatch):
     from dataclasses import replace
-    from core.env.schema import Permissions
+    from tinyjarvis.env.schema import Permissions
     from unittest.mock import Mock
     front = _win(wid=1, title="Grant deadline Friday")
     other = replace(_win(wid=2, title="Travel budget $400"), is_frontmost=False)
@@ -312,7 +300,7 @@ def test_background_rotation_is_bounded_private_and_does_not_read_wrong_ax_windo
     observer.ax_extract.return_value = {"available": True, "text_blocks": ["foreground " * 30]}
     observer.ocr_window.return_value = {"text": "Budget airfare estimate absent", "recognition_level": "fast"}
     now = [100.0]
-    monkeypatch.setattr("core.env.environment.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("tinyjarvis.env.environment.time.monotonic", lambda: now[0])
     env = MacEnvironment(observer=observer, persist=False)
     assert env.observe().window_id == 1
     observer.ax_extract.reset_mock()
@@ -320,10 +308,10 @@ def test_background_rotation_is_bounded_private_and_does_not_read_wrong_ax_windo
     obs = env.observe()
     assert obs.window_id == 2
     assert obs.structured["capture_role"] == "background"
-    observer.ax_extract.assert_not_called()  # AX helper only supports app's focused window
+    observer.ax_extract.assert_not_called()
     assert [c.args[0] for c in observer.ocr_window.call_args_list] == [2]
     assert "capture_role=background" in format_for_stream(obs)
-    assert env.observe().window_id == 1  # no extra capture next poll
+    assert env.observe().window_id == 1
     env.set_budget(CaptureBudget.preset("minimal"))
     now[0] += 100
-    assert env.observe().window_id == 1  # constrained budgets never explore
+    assert env.observe().window_id == 1

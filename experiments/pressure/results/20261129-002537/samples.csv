@@ -1,2 +1,0 @@
-t,phase,cpu,load1,load5,load15,used_bytes,app_bytes,wired_bytes,compressed_bytes,pressure,compress_bps,swapout_bps,swap_used,swap_total,footprint,self_cpu,cpu_canary_s,mem_canary_s,cpu_ratio,mem_ratio,note
-0.0001788754016160965,counters,,2.1943359375,2.19580078125,2.4833984375,20855472128,6981025792,5306597376,8567848960,1,,,7785742336,8589934592,16794056,,0.0,0.0,,,swap grew 7786 MB

@@ -1,20 +1,9 @@
-"""A window whose title animates must still deduplicate.
-
-Regression test for the 2026-12-02 live run: Claude Code cycles a spinner glyph (U+25D0/
-U+25D1) in the iTerm window title several times a second. `ChangeDetector` required exact
-title equality before it would dedup, so every other frame of an otherwise static terminal
-was emitted as a fresh observation. The same scrollback -- including a `git diff` error the
-user had long since moved past -- was re-ingested 35 times across 23 observations, and the
-agent kept reporting it as something new. Trimming the KV window could not help: the sensor
-put the identical text straight back in.
-"""
+"""A window whose title animates must still deduplicate."""
 
 from __future__ import annotations
 
-from core.env.dedup import ChangeDetector, stable_title
+from tinyjarvis.env.dedup import ChangeDetector, stable_title
 
-# Verbatim from ~/.tinyjarvis/trace.jsonl, 2026-12-02: 15 of 20 emitted observations were
-# this one window, split across two titles differing only by the spinner glyph.
 SPIN_A = "◐ Agent policies and KV window resizing"
 SPIN_B = "◑ Agent policies and KV window resizing"
 
@@ -29,9 +18,7 @@ the hybrid Gated DeltaNet layers leave a -65 MB fixed recurrent floor.
 def test_stable_title_strips_animated_decoration():
     assert stable_title(SPIN_A) == stable_title(SPIN_B)
     assert stable_title(SPIN_A) == "agent policies and kv window resizing"
-    # Badges and bullets are decoration too.
     assert stable_title("(3) inbox") == stable_title("(12) inbox") == "inbox"
-    # A genuinely different title must stay different.
     assert stable_title(SPIN_A) != stable_title("◐ Something else entirely")
 
 
@@ -52,7 +39,6 @@ def test_static_terminal_under_a_spinning_title_is_deduped():
     first, _, _ = _feed(det, SPIN_A, TERMINAL, 0.0)
     assert first is False, "the first sighting of a window is always emitted"
 
-    # The screen does not change; only the spinner advances.
     emitted = 0
     for i, title in enumerate([SPIN_B, SPIN_A, SPIN_B, SPIN_A, SPIN_B], start=1):
         is_dup, reason, _ = _feed(det, title, TERMINAL, float(i))
@@ -96,9 +82,6 @@ def test_switching_to_a_different_window_is_never_deduped():
     assert is_dup is False
 
 
-# Every leading glyph run observed in one 30-minute session, verbatim from trace.jsonl.
-# The first fix enumerated circle spinners and missed the Braille ones Claude Code actually
-# cycles, so this list is the regression surface.
 OBSERVED_PREFIXES = [
     "\u25d0 ", "\u25d1 ", "\u2733 ",
     "\u280b ", "\u280f ", "\u2826 ", "\u2827 ",
@@ -114,6 +97,5 @@ def test_every_prefix_seen_in_the_wild_collapses_to_one_title():
 
 
 def test_punctuation_that_is_part_of_the_title_is_kept():
-    # No whitespace after the punctuation, so it is content and must survive.
     assert stable_title("./scripts/run-adaptive.sh") == "./scripts/run-adaptive.sh"
     assert stable_title("~/Projects/mac-streaming-agent") == "~/projects/mac-streaming-agent"

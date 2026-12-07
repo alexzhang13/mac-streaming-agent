@@ -1,13 +1,12 @@
-"""Tests for GlobalKVPool (evict_main / cap_parallel / spill_main), batched subagents,
-chronological search/timeline, and Seatbelt read-only CONTEXT_DIR mounting."""
+"""Tests for GlobalKVPool (evict_main / cap_parallel / spill_main), batched subagents,"""
 
 from __future__ import annotations
 
-from core.control import Strategy, get_spec
-from core.harness.pool import GlobalKVPool, estimate_stream_geometry
-from core.harness.streaming import StreamingLLM
-from core.memory import FolderIndex, MemoryFolder
-from core.sandbox import SandboxedRepl
+from tinyjarvis.control import Strategy, get_spec
+from tinyjarvis.harness.pool import GlobalKVPool, estimate_stream_geometry
+from tinyjarvis.harness.streaming import StreamingLLM
+from tinyjarvis.memory import FolderIndex, MemoryFolder
+from tinyjarvis.sandbox import SandboxedRepl
 
 
 def _prefilled_tiny_stream(tiny_llm, budget: int = 2048, n_turns: int = 18) -> StreamingLLM:
@@ -24,7 +23,6 @@ def test_global_kv_pool_evict_main_shrinks_and_restores_ceiling(tiny_llm):
     assert ctx_before > 1200
 
     kv_per_tok, fixed = estimate_stream_geometry(s)
-    # Pool sized tightly at ~1500 tokens equivalent so reserving 2 slots of 512 tokens forces eviction
     pool_mb = (1500 * kv_per_tok + fixed) / (1024**2)
     pool = GlobalKVPool(policy="evict_main", pool_mb=pool_mb, min_main_window=256)
 
@@ -35,7 +33,6 @@ def test_global_kv_pool_evict_main_shrinks_and_restores_ceiling(tiny_llm):
         assert res.granted_slots >= 1
         assert all(c.size < s.budget for c in s.windows)
 
-    # After sub-agents exit, main's ceiling is restored to full budget so it can grow back
     assert all(c.size == s.budget for c in s.windows)
     s.feed("A new observation after the sub-agent finishes.")
     assert s.context > res.main_tokens_during
@@ -45,7 +42,6 @@ def test_global_kv_pool_cap_parallel_preserves_main_context(tiny_llm):
     s = _prefilled_tiny_stream(tiny_llm, budget=2048, n_turns=16)
     ctx_before = s.context
     kv_per_tok, fixed = estimate_stream_geometry(s)
-    # Pool only has headroom for ~1 sub-agent slot beyond main's live context
     pool_mb = (ctx_before * kv_per_tok + fixed + (512 * kv_per_tok + fixed)) / (1024**2)
     pool = GlobalKVPool(policy="cap_parallel", pool_mb=pool_mb)
 
@@ -71,13 +67,12 @@ def test_global_kv_pool_spill_main_frees_ram_and_restores_exact_state(tiny_llm, 
         assert res.policy == "spill_main"
         assert res.granted_slots == 4
         assert res.main_tokens_during == 0
-        assert s.cache_bytes == 0  # main KV fully offloaded to SSD during sub-agent burst
+        assert s.cache_bytes == 0
 
-    # Exact main KV state restored after sub-agent exits
     assert s.context == ctx_before
     assert s.tokens == tokens_before
     assert s.cache_bytes > 0
-    assert not list((tmp_path / "spill").glob("*.safetensors"))  # temp spill file cleaned up
+    assert not list((tmp_path / "spill").glob("*.safetensors"))
 
 
 def test_global_kv_pool_auto_policy_branches(tiny_llm, tmp_path):
@@ -87,10 +82,8 @@ def test_global_kv_pool_auto_policy_branches(tiny_llm, tmp_path):
     slot_bytes = 512 * kv_per_tok + fixed
     main_bytes = s.cache_bytes
 
-    # 1) Default policy is "auto"
     assert GlobalKVPool().policy == "auto"
 
-    # 2) Single quick sub-call with >=1 slot headroom -> cap_parallel (0 ms, 0 eviction)
     pool_room = GlobalKVPool(
         pool_mb=(main_bytes + slot_bytes) / (1024**2),
         spill_dir=tmp_path / "spill1",
@@ -101,7 +94,6 @@ def test_global_kv_pool_auto_policy_branches(tiny_llm, tmp_path):
         assert res.evicted_tokens == 0
         assert res.granted_slots == 1
 
-    # 3) Multi-batch burst (>=3 tasks) where spilling unlocks higher B -> spill_main (100% lossless)
     pool_burst = GlobalKVPool(
         pool_mb=(main_bytes + slot_bytes) / (1024**2),
         spill_dir=tmp_path / "spill2",
@@ -114,7 +106,6 @@ def test_global_kv_pool_auto_policy_branches(tiny_llm, tmp_path):
     assert s.context == ctx_before
     assert s.cache_bytes > 0
 
-    # 4) Single quick sub-call with ZERO headroom -> evict_main fallback (avoids SSD round-trip)
     pool_tight = GlobalKVPool(
         pool_mb=(ctx_before * kv_per_tok + fixed + slot_bytes // 4) / (1024**2),
         min_main_window=256,
@@ -169,19 +160,15 @@ def test_sandbox_context_dir_readonly_and_batched_subagents_ipc(tmp_path):
         extra_read_only=(ctx_dir,),
     )
     try:
-        # 1. Read-only CONTEXT_DIR is readable
         out = repl.run("print((CONTEXT_DIR / 'doc.txt').read_text())")
         assert "SECRET_NEEDLE_42" in out
 
-        # 2. Writing to CONTEXT_DIR is denied by macOS Seatbelt kernel sandbox
         out_w = repl.run("(CONTEXT_DIR / 'hack.txt').write_text('x')")
         assert "PermissionError" in out_w or "Operation not permitted" in out_w
 
-        # 3. Reading outside both memory and CONTEXT_DIR is denied by kernel sandbox
         out_o = repl.run(f"open({str(outside)!r}).read()")
         assert "PermissionError" in out_o or "Operation not permitted" in out_o
 
-        # 4. Batched subagents() & timeline() RPC work cleanly
         out_b = repl.run("print(subagents([('p1', 'abc'), ('p2', 'defgh')], max_tokens=64))")
         assert "ANS:p1:3" in out_b and "ANS:p2:5" in out_b
         assert seen_calls == [(2, 64)]
