@@ -187,6 +187,15 @@ def run_launch(duration: float, mb: int, hold_s: float) -> None:
         time.sleep(1.0)
 
 
+def _screen_locked() -> bool | None:
+    try:
+        out = subprocess.run(["ioreg", "-n", "Root", "-d1", "-a"], capture_output=True, text=True, timeout=5).stdout
+        i = out.find("CGSSessionScreenIsLocked")
+        return None if i < 0 else out[i:i + 80].find("<true/>") >= 0
+    except Exception:
+        return None
+
+
 def run_webgl(duration: float, iters: int) -> None:
     """Real-app GPU foreground: Safari renders a WebGL2 scene (WebKit -> Metal) and posts its requestAnimationFrame
     intervals here. A frame interval above 1.5 vsync periods (25 ms at 60 Hz) means at least one dropped frame."""
@@ -220,8 +229,14 @@ def run_webgl(duration: float, iters: int) -> None:
             self.end_headers()
             self.wfile.write(b"stop" if done else b"ok")
 
+    def watch_lock():  # a locked screen throttles Safari's rAF to ~30 Hz: record it so such blocks can be dropped
+        while not _STOP.is_set() and time.perf_counter() < stop_at:
+            emit(workload="webgl", event="screen", locked=_screen_locked())
+            time.sleep(5.0)
+
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=watch_lock, daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_address[1]}/?iter={iters}&seg={seg}"
     subprocess.run(["open", "-a", "Safari", url], check=False)
     while not _STOP.is_set() and time.perf_counter() < stop_at + 1.5:  # let the page receive "stop"
@@ -247,7 +262,7 @@ def main() -> None:
     elif a.workload == "frames":
         run_frames(a.duration)
     elif a.workload == "stream":
-        run_stream(a.duration)
+        run_stream(a.duration, threads=int(os.environ.get("STREAM_THREADS", "4")))  # E10: STREAM_THREADS=1
     elif a.workload == "ui":
         run_ui(a.duration)
     elif a.workload == "webgl":

@@ -91,7 +91,16 @@ class Campaign:
         self.check_agent()
         s = self.last_sample()
         used, swap = s.get("mem_used_gib") or 0, s.get("swap_used_gib") or 0
-        if used > self.a.max_mem_gib or swap - self.swap0 > self.a.max_swap_gib:
+        fg = getattr(self, "fg_proc", None)
+        base = getattr(self, "block_swap0", self.swap0)
+        if (fg is not None and fg.poll() is None and getattr(self, "fg_kind", "") == "launch"
+                and swap - base > self.a.block_swap_cap_gib):
+            # E9: the memory hog has pushed the machine into swap past the per-block cap: stop the hog (not the
+            # campaign) and record it; the outcome "forced the user's app into swap" is itself the measurement.
+            fg.terminate()
+            self.event("swap_cap", swap_used_gib=swap, swap_growth_gib=swap - base, mem_used_gib=used)
+            return
+        if used > self.a.max_mem_gib or swap - base > self.a.max_swap_gib:
             self.event("abort", mem_used_gib=used, swap_used_gib=swap)
             raise SystemExit(f"safety abort: mem_used={used} swap={swap}")
 
@@ -102,13 +111,16 @@ class Campaign:
             time.sleep(min(0.5, max(0.0, end - time.time())))
 
     def cooldown(self):
-        """Wait until the die has stayed below --cool-c for --cool-hold seconds (at most --cool-max s)."""
+        """Wait until the die has stayed below --cool-c (and, if given, the fan below --cool-fan-pct of its range) for
+        --cool-hold seconds (at most --cool-max s). The fan gate was added after review (2026-12-07): E1 blocks could start
+        with the fan above the policy's own pause threshold."""
         t0, below_since, timed_out = time.time(), None, True
         while time.time() - t0 < self.a.cool_max:
             self.check_safety()
             s = self.last_sample()
             die = s.get("die_temp_c") or 99
-            if die < self.a.cool_c:
+            fan_ok = self.a.cool_fan_pct is None or (s.get("fan_pct") is not None and s["fan_pct"] < self.a.cool_fan_pct)
+            if die < self.a.cool_c and fan_ok:
                 below_since = below_since or time.time()
                 if time.time() - below_since >= self.a.cool_hold and time.time() - t0 >= self.a.cool_min:
                     timed_out = False
@@ -117,7 +129,8 @@ class Campaign:
                 below_since = None
             time.sleep(0.5)
         s = self.last_sample()
-        self.event("cooled", waited_s=time.time() - t0, timed_out=timed_out, die=s.get("die_temp_c"), fan=s.get("fan_rpm"))
+        self.event("cooled", waited_s=time.time() - t0, timed_out=timed_out, die=s.get("die_temp_c"), fan=s.get("fan_rpm"),
+                   fan_pct=s.get("fan_pct"))
 
     def set_pids(self, **pids):
         self.pidfile.write_text("".join(f"{k} {v}\n" for k, v in pids.items() if v))
@@ -161,15 +174,30 @@ class Campaign:
             p.send_signal(signal.SIGTERM)
             p.wait(timeout=10)
 
+    def launch_mb(self) -> int:
+        """--launch-mb N, or auto:<margin GiB>: size the allocation so that it fits in the memory free *without the
+        agent* minus the margin, i.e. it fits alone but not next to a resident agent (E9)."""
+        v = str(self.a.launch_mb)
+        if not v.startswith("auto"):
+            return int(v)
+        margin = float(v.split(":")[1]) if ":" in v else 1.5
+        s = self.last_sample()
+        total, used = s.get("mem_total_gib") or 32.0, s.get("mem_used_gib") or 32.0
+        agent = (s.get("agent_footprint_mb") or 0.0) / 1024 if getattr(self, "agent", None) is not None else 0.0
+        mb = int(max(0.0, total - used + agent - margin) * 1024) // 256 * 256
+        self.event("launch_size", mb=mb, total=total, used=used, agent_gib=agent, margin=margin)
+        return mb
+
     def run_fg(self, fg: str, tag: str, seg: float):
         out = self.dir / f"fg_{tag}.jsonl"
         args = [PY, str(HERE / "fg.py"), fg, "--duration", str(seg)]
         if fg == "build":
             args += ["--src", self.a.sqlite_src, "--jobs", "4"]
         if fg == "launch":
-            args += ["--mb", str(self.a.launch_mb), "--hold", str(self.a.launch_hold)]
+            args += ["--mb", str(self.launch_mb()), "--hold", str(self.a.launch_hold)]
         with out.open("w") as fh:
             p = subprocess.Popen(args, cwd=ROOT, stdout=fh)
+            self.fg_proc, self.fg_kind = p, fg
             return p
 
     # ---------------------------------------------------------------------------------------
@@ -240,6 +268,14 @@ class Campaign:
                 print(f"[{time.strftime('%H:%M:%S')}] done rep={rep} level={lvl}", flush=True)
 
     def close(self):
+        # never leave a foreground program (e.g. an 18 GiB memory hog) or an agent running after an abort
+        for p in (getattr(self, "fg_proc", None), getattr(self, "agent", None)):
+            if p is not None and p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
         self.event("campaign_end")
         self.mon.send_signal(signal.SIGTERM)
         self.mon.wait(timeout=10)
@@ -259,6 +295,7 @@ def _session(self):
         for mode in order:
             tag = f"r{rep}_{mode.replace(':', '')}"
             self.event("block_start", rep=rep, mode=mode, fg_order=[f for f, _ in script], script=a.script)
+            self.block_swap0 = self.last_sample().get("swap_used_gib", 0.0) or 0.0
             agent = None if mode == "none" else self.start_agent(mode, total + 180, tag)
             self.agent = agent
             self.set_pids(agent=agent.pid if agent else None)
@@ -297,7 +334,7 @@ def main():
     ap.add_argument("campaign", choices=["factorial", "sweep", "session"])
     ap.add_argument("--script", default="idle:45,frames:60,idle:30,build:60,stream:45,idle:45")
     ap.add_argument("--agent-args", default="")
-    ap.add_argument("--launch-mb", type=int, default=4096)
+    ap.add_argument("--launch-mb", default="4096", help="MiB, or auto:<margin GiB> (see Campaign.launch_mb)")
     ap.add_argument("--launch-hold", type=float, default=20.0)
     ap.add_argument("--name", required=True)
     ap.add_argument("--reps", type=int, default=5)
@@ -312,7 +349,10 @@ def main():
     ap.add_argument("--cool-min", type=float, default=10.0)
     ap.add_argument("--cool-max", type=float, default=300.0)
     ap.add_argument("--max-mem-gib", type=float, default=29.0)
-    ap.add_argument("--max-swap-gib", type=float, default=1.0, help="abort if swap grows by more than this")
+    ap.add_argument("--cool-fan-pct", type=float, default=None, help="cool-down also waits for the fan below this %% of its range")
+    ap.add_argument("--max-swap-gib", type=float, default=1.0, help="abort if swap grows (within a session block) by more than this")
+    ap.add_argument("--block-swap-cap-gib", type=float, default=99.0,
+                    help="E9: stop the memory hog (not the campaign) if swap grows by more than this within a block")
     ap.add_argument("--sqlite-src", default=os.environ.get("SQLITE_SRC", ""))
     a = ap.parse_args()
     c = Campaign(a)

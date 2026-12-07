@@ -80,8 +80,15 @@ class AdaptivePolicy:
         initial_strategy: Strategy = Strategy.FULL_BURST,
         use_gpu_clients: bool = True,
         ablate: frozenset[str] | set[str] = frozenset(),
+        use_bw_rule: bool = False,
     ) -> None:
         self.profile = profile
+        # Memory-traffic rule (opt-in; E10, 2026-12-07): pause when CPU-side DRAM traffic (all memory-controller
+        # traffic minus the GPU's) is high. The agent's own traffic is almost all GPU, so CPU-side traffic is the
+        # user's. Measured on the M5: <=5.9 GB/s with the user idle (agent running or paused), 8-21 GB/s during a
+        # compile, ~115 GB/s from the 4-thread memory-bound app (sess_v1, fact_v1). Off by default so earlier
+        # results keep the policy they were measured with.
+        self.use_bw_rule = use_bw_rule
         # Evaluation only: switch off individual rules ("thermal", "memory", "hysteresis") to measure what each buys.
         self.ablate = frozenset(ablate)
         # Read other processes' GPU time directly (IORegistry per-client accounting). With this off, the policy
@@ -119,7 +126,12 @@ class AdaptivePolicy:
         # 1. GPU / Memory-Bandwidth contention (DVFS & P-state aware!)
         gpu_score = 0.0
         agent_is_generating = self._strategy in (Strategy.FULL_BURST, Strategy.ECO_CRUISE)
-        if m.gpu_active_pct is not None:
+        # With per-process GPU accounting, other apps' GPU time (below) is the GPU signal. The whole-GPU heuristics
+        # here are only a fallback without it: they cannot tell the agent's own queued work from the user's, and
+        # in a question-answering workload (E10, e10_v1, 2026-12-07) they paused the agent on its own prefill on
+        # 6% of ticks, so it answered 9 of 70 questions. In the note-writing runs they fired on <=0.5% of ticks.
+        have_clients = self.use_gpu_clients and m.gpu_other_pct is not None
+        if m.gpu_active_pct is not None and not have_clients:
             if not agent_is_generating:
                 # While paused/unloaded, weight GPU residency by P-state so low-clock 60/120Hz
                 # WindowServer compositing (P-state ~1-2, ~2-3W) never blocks recovery.
@@ -185,6 +197,14 @@ class AdaptivePolicy:
             cpu_score = _clamp01((m.pcpu_active_pct - 25.0) / 35.0)
             if m.pcpu_active_pct >= 38.0:
                 reasons.append(f"pcpu={m.pcpu_active_pct:.0f}%")
+
+        if self.use_bw_rule and m.mem_bw_gbps is not None and m.gpu_bw_gbps is not None:
+            cpu_bw = m.mem_bw_gbps - m.gpu_bw_gbps  # GB/s; may read negative while the GPU hits in cache
+            bw_score = _clamp01((cpu_bw - 8.0) / 20.0)  # 15 GB/s -> 0.35 (run 20%), 20 GB/s -> 0.6 (pause)
+            if bw_score > cpu_score:
+                cpu_score = bw_score
+            if cpu_bw >= 15.0:
+                reasons.append(f"cpu_bw={cpu_bw:.0f}GB/s")
 
         if "thermal" in self.ablate:
             thermal_score = 0.0

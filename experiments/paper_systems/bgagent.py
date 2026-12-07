@@ -16,6 +16,10 @@ Modes (one per run):
   loaded_idle        model and full 16K window resident, but no work (separates memory from compute).
   adaptive_v1        the same policy without per-process GPU accounting (GPU contention inferred only from the
                      agent's own token slowdown); the version first evaluated.
+  adaptive_exit      adaptive, but S4 (unload) saves the 16K window and re-executes this process (same pid, same log,
+                     same stdin), which returns everything, including buffers the Metal driver keeps after an
+                     in-process unload (App E4). The fresh process ticks with sensors only and reloads once the policy
+                     allows work and the model fits again (headroom >= 1.25x its loaded footprint).
   adaptive           TinyJarvis: core.control.AdaptivePolicy over core.monitor.SensorMonitor, ticking every
                      0.5 s, enacting S0-S4 exactly as core/agent/loop.py does (duty, MLX cache cap, cache
                      flush, KV trim, model unload/reload).
@@ -86,7 +90,7 @@ class Runner:
         if self.mode == "full":  # E10 name for the windowed agent, unthrottled
             self.mode = "unthrottled"
         self.stream = None
-        self.out = open(a.out, "w", buffering=1)
+        self.out = open(a.out, "a" if a.resume_end_wall else "w", buffering=1)
         self.t0 = time.monotonic()
         self.end = None
         self.step_started = None
@@ -126,7 +130,9 @@ class Runner:
         # adaptive_v1: the policy before per-process GPU accounting (contention inferred from token slowdown only)
         # adaptive_no_<rule>: the policy with one rule switched off (thermal, memory, hysteresis)
         ablate = {self.mode[len("adaptive_no_"):]} if self.mode.startswith("adaptive_no_") else set()
-        self.policy = AdaptivePolicy(self.monitor.profile, use_gpu_clients=(self.mode != "adaptive_v1"), ablate=ablate)
+        # adaptive_bw: the policy plus the opt-in memory-traffic rule (E10)
+        self.policy = AdaptivePolicy(self.monitor.profile, use_gpu_clients=(self.mode != "adaptive_v1"), ablate=ablate,
+                                     use_bw_rule=(self.mode == "adaptive_bw"))
         from core.control.strategies import Strategy
 
         self.Strategy = Strategy
@@ -136,6 +142,7 @@ class Runner:
         from core.control.strategies import Strategy, get_spec
 
         m = self.monitor.sample(agent_pid=os.getpid())
+        self.last_m = m
         if self.mode.startswith("adaptive"):
             token_ms = (self.tok_ms or self.policy.solo_token_ms) if self.ran else None
             d = self.policy.evaluate(m, recent_token_ms=token_ms, model_footprint_gib=0.2 if self.unloaded else self.weight_gib)
@@ -287,7 +294,23 @@ class Runner:
         mx.clear_cache()
         self.unloaded = True
         self.must_unload = False
-        self.log(kind="unloaded")
+        self.log(kind="unloaded", exec=self.mode == "adaptive_exit")
+        if self.mode == "adaptive_exit":
+            self.reexec()
+
+    def reexec(self):
+        """Replace this process with a fresh copy that starts unloaded (same pid, log and stdin)."""
+        argv = [x for x in sys.argv[1:]]
+        for flag in ("--resume-end-wall", "--resume-i", "--resume-fp-gib"):
+            if flag in argv:
+                j = argv.index(flag)
+                del argv[j:j + 2]
+        remaining = (self.end - time.monotonic()) if self.end is not None else self.a.duration
+        argv += ["--resume-end-wall", str(time.time() + remaining), "--resume-i", str(getattr(self, "i", 1000)),
+                 "--resume-fp-gib", str(self.loaded_fp_gib)]
+        self.out.flush()
+        sys.stdout.flush()
+        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *argv])
 
     def cycle(self, chunk: str):
         self.stream.feed(f"[OBS] {chunk}\nWrite a one-sentence note.")
@@ -352,6 +375,44 @@ class Runner:
                  solo_token_ms=None if policy is None else policy.solo_token_ms, weight_gib=self.weight_gib)
         print(f"READY {time.time()}", flush=True)
         self.await_go()
+        self.loaded_fp_gib = max(self.footprint_now(), self.weight_gib)
+        self.main_loop(chunks, i)
+
+    def footprint_now(self) -> float:
+        from core.monitor.memory import process_bytes
+
+        return process_bytes(os.getpid()) / 2**30
+
+    def resume(self):
+        """Entry after reexec(): no model, measuring already, same deadline; reload when allowed."""
+        self.setup_policy()
+        # The new process's policy must remember it is unloaded: start in S4 with the unload dwell running, so it
+        # steps back up only after 30 s and one step per 3 s, as the in-process policy does. Without this
+        # (e9_v4, 2026-12-07) it jumped S4->S0 on its first tick and reloaded between the hog's allocation cycles.
+        self.policy._strategy = self.Strategy.EVICT_COLD
+        self.policy._unloaded_since = time.monotonic()
+        self.weight_gib = self.a.resume_fp_gib
+        self.loaded_fp_gib = self.a.resume_fp_gib
+        self.unloaded = True
+        self.strategy = self.Strategy.EVICT_COLD
+        self.end = time.monotonic() + max(0.0, self.a.resume_end_wall - time.time())
+
+        def watch():
+            for line in sys.stdin:
+                if line.strip() == "stop":
+                    self.end = time.monotonic()
+                    return
+            self.end = time.monotonic()
+
+        threading.Thread(target=watch, daemon=True).start()
+        self.monitor.sample(agent_pid=os.getpid())
+        self.measuring = True
+        self.last_tick = time.monotonic()
+        self.step_started = None
+        self.log(kind="resumed", fp_gib=self.footprint_now())
+        self.main_loop(corpus_chunks(), self.a.resume_i)
+
+    def main_loop(self, chunks, i):
         start = time.monotonic()
         try:
             if self.mode == "loaded_idle":
@@ -363,17 +424,29 @@ class Runner:
                     if self.unloaded:
                         # Evicted: keep ticking; reload (and restore the saved window) once the policy allows
                         # work again, as core/agent/loop.py does (strategy <= S1).
-                        while self.strategy > self.Strategy.ECO_CRUISE:
+                        ok_since = None
+                        while True:
                             time.sleep(0.5)
                             self.tick()
                             if time.monotonic() >= self.end:
                                 raise Stop
+                            fits = True
+                            if self.mode == "adaptive_exit":  # reload only if the model fits again, for 3 s
+                                need = 1.25 * getattr(self, "loaded_fp_gib", 3.5)
+                                fits = self.last_m.mem_headroom_gib >= need
+                            if self.strategy <= self.Strategy.ECO_CRUISE and fits:
+                                ok_since = ok_since or time.monotonic()
+                                if self.mode != "adaptive_exit" or time.monotonic() - ok_since >= 3.0:
+                                    break
+                            else:
+                                ok_since = None
                         ls = self.load()
                         how = "react" if self.react else self.stream.restore(self.a.out + ".kv.safetensors", tag="bg")
                         self.log(kind="reloaded", load_s=ls, kv=how)
                         self.step_started = None
                     self.cycle(chunks[i % len(chunks)])
                     i += 1
+                    self.i = i
                 except Unload:
                     self.unload()
         except Stop:
@@ -428,8 +501,15 @@ def main():
     ap.add_argument("--wl-seed", type=int, default=0)
     ap.add_argument("--wl-gap", type=int, default=3000, help="tokens of desktop activity between turns (paper: 3000)")
     ap.add_argument("--wl-span", type=float, default=330.0, help="the stream's items arrive spread over this many s")
+    ap.add_argument("--resume-end-wall", type=float, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--resume-i", type=int, default=1000, help=argparse.SUPPRESS)
+    ap.add_argument("--resume-fp-gib", type=float, default=3.5, help=argparse.SUPPRESS)
     a = ap.parse_args()
-    Runner(a).run()
+    r = Runner(a)
+    if a.resume_end_wall:
+        r.resume()
+    else:
+        r.run()
 
 
 if __name__ == "__main__":

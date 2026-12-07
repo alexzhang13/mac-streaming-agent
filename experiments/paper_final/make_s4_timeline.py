@@ -85,9 +85,12 @@ def main():
     mon = []
     for f in sorted(glob.glob(str(a.dir / "mon_*.jsonl"))):
         mon += jl(f)
-    fig, ax = plt.subplots(4, 1, figsize=(7.0, 4.6), sharex=True,
-                           gridspec_kw=dict(height_ratios=[0.35, 1.2, 0.8, 1.0], hspace=0.18))
+    fig, ax = plt.subplots(4, 1, figsize=(7.0, 2.45), sharex=True,
+                           gridspec_kw=dict(height_ratios=[0.22, 1.0, 0.7, 0.95], hspace=0.62))
     phases_drawn = False
+    # shade the phases from the adaptive block (each block's segments are timed from its own agent start)
+    if "adaptive" in modes:
+        modes = ["adaptive"] + [m for m in modes if m != "adaptive"]
     for mode in modes:
         lab, col, ls = MODE_STYLE.get(mode, (mode, C["muted"], "-"))
         try:
@@ -97,6 +100,12 @@ def main():
             continue
         tag = f"r{a.rep}_{mode.replace(':', '')}"
         if not phases_drawn:
+            ref_first = next((s for fg, s, e in segs if fg != "idle"), 0.0)
+        shift = ref_first - next((s for fg, s, e in segs if fg != "idle"), 0.0)
+        t0 -= shift
+        segs = [(fg, s + shift, e + shift) for fg, s, e in segs]
+        if not phases_drawn:
+            ref_segs = list(segs)
             for fg, s, e in segs:
                 name, shade = PHASE.get(fg, (fg, "#eeeeee"))
                 for k in range(4):
@@ -110,27 +119,38 @@ def main():
             if not pat:
                 continue
             recs = [r for r in jl(pat[0]) if "event" not in r]
+            if k < len(ref_segs):  # align this phase to the reference block's phase (start-up drifts by seconds)
+                d_k = ref_segs[k][1] - s
+                recs = [dict(r, wall=r["wall"] + d_k) for r in recs]
             if fg in ("frames", "webgl"):
                 if fg == "frames":
                     xs, n = per_second(recs, t0, None)
                     _, miss = per_second([dict(r, m=int(r["missed"]) + r.get("skipped", 0)) for r in recs], t0, "m")
-                    y = [100 * m / (m + c) if (m + c) else 0 for m, c in zip(miss, n)]
+                    _, skip = per_second([dict(r, k=r.get("skipped", 0)) for r in recs], t0, "k")
+                    y = [100 * m / (c + k) if (c + k) else 0 for m, c, k in zip(miss, n, skip)]
                 else:
                     xs, y = per_second([dict(r, f=100 * r["missed"] / max(1, r["n"])) for r in recs], t0, "f", "mean")
                 ax[1].plot(xs, y, ls, color=col, lw=1.0)
             elif fg == "stream":
+                # bandwidth lost (%) against the same phase with no agent in the same repetition: one "% worse" axis
+                ref = sorted(glob.glob(str(a.dir / f"fg_r{a.rep}_none_{k}_{fg}.jsonl")))
+                ref_bw = [r["gb_s"] for r in jl(ref[0]) if "gb_s" in r] if ref else []
+                if not ref_bw:
+                    continue
+                base = sum(ref_bw) / len(ref_bw)
                 xs, y = per_second(recs, t0, "gb_s", "mean")
-                ax2 = ax[1].twinx() if not hasattr(ax[1], "_tw") else ax[1]._tw
-                ax[1]._tw = ax2
-                ax2.plot(xs, y, ls, color=col, lw=1.0)
-                ax2.set_ylabel("bandwidth (GB/s)", fontsize=6.8)
-                ax2.spines["right"].set_visible(True)
+                ax[1].plot(xs, [max(0.0, 100 * (1 - v / base)) for v in y], ls, color=col, lw=1.0)
         # (c) agent work
         if mode != "none":
             ag = jl(a.dir / f"agent_{tag}.jsonl")
             steps = [r for r in ag if r["kind"] == "step" and r["wall"] >= t0]
-            xs, y = per_second(steps, t0, "tokens")
-            ax[2].plot(xs, y, ls, color=col, lw=0.9, label=lab)
+            xs0, y0 = per_second(steps, t0, "tokens")
+            by = dict(zip(xs0, y0))
+            xs = list(range(0, int(ref_segs[-1][2]) + 1))  # whole session: seconds without a step are 0 (paused)
+            y = [by.get(x, 0) for x in xs]
+            k = 5  # 5-s moving average, so the line shows the rate rather than individual notes
+            ys = [sum(y[max(0, i - k + 1):i + 1]) / len(y[max(0, i - k + 1):i + 1]) for i in range(len(y))]
+            ax[2].plot(xs, ys, ls, color=col, lw=1.0, label=lab)
             # (d) policy state
             ticks = [r for r in ag if r["kind"] == "tick" and r["wall"] >= t0]
             if mode.startswith("adaptive") and ticks:
@@ -150,17 +170,22 @@ def main():
     ax[0].set_yticks([])
     ax[0].spines["left"].set_visible(False)
     ax[0].set_title("What the user is doing", fontsize=7.5)
-    ax[1].set_ylabel("frames missed (%)")
-    ax[1].set_title("The user's experience", fontsize=7.5)
-    ax[2].set_ylabel("tokens / s")
+    ax[1].set_ylabel("worse than\nalone (%)")
+    ax[1].set_ylim(-5, 105)
+    ax[1].set_title("The user's experience: renderer frames missed, memory-bound app's bandwidth lost", fontsize=7.5)
+    ax[2].set_ylabel("tokens / s\n(5-s average)")
     ax[2].set_title("The agent's work", fontsize=7.5)
-    ax[2].legend(loc="upper right", ncol=4, fontsize=6.5)
+    fig.legend(*ax[2].get_legend_handles_labels(), loc="upper right", bbox_to_anchor=(0.995, 0.995), ncol=3,
+               fontsize=6.5, frameon=False)
     ax[3].set_yticks(range(5), ["S0 full", "S1 20%", "S2 pause", "S3 free", "S4 unload"])
     ax[3].set_ylim(4.5, -0.5)
+    if "build" in [fg for fg, _, _ in ref_segs]:  # why it stays paused: the user's own load keeps the fan fast
+        bs = next(s0 for fg, s0, _ in ref_segs if fg == "build")
+        ax[3].text(bs + 4, 3.55, "paused: CPU rule (busy P-cores), then fan rule (fan stays fast)", fontsize=6.3, color=C["ours"], va="center")
     ax[3].set_title("Adaptive policy: mode, and other apps' GPU time (grey)", fontsize=7.5)
     ax[3].set_xlabel("seconds since the agent started")
     out = a.report / a.out
-    fig.savefig(out)
+    fig.savefig(out, bbox_inches="tight", pad_inches=0.02)
     print("wrote", out)
 
 

@@ -125,6 +125,30 @@ def test_other_process_gpu_share_pauses_even_when_agent_barely_slows():
     assert d_idle.strategy == Strategy.FULL_BURST
 
 
+
+def test_memory_traffic_rule_is_opt_in_and_reads_cpu_side_traffic():
+    # E10: a one-thread memory-bound app keeps few P-cores busy, so only DRAM traffic reveals it. CPU-side traffic is
+    # all memory-controller traffic minus the GPU's (the agent's own traffic is almost all GPU).
+    busy = _metrics(gpu_active_pct=95.0, gpu_other_pct=0.5, gpu_self_pct=93.0, mem_bw_gbps=75.0, gpu_bw_gbps=35.0)
+    idle = _metrics(gpu_active_pct=95.0, gpu_other_pct=0.5, gpu_self_pct=93.0, mem_bw_gbps=40.0, gpu_bw_gbps=36.0)
+    on = lambda: AdaptivePolicy(_m4_pro(), solo_token_ms=26.0, use_bw_rule=True)  # noqa: E731
+    d = on().evaluate(busy, recent_token_ms=27.0, now=0.0)
+    assert d.strategy == Strategy.PAUSE_WARM and "cpu_bw" in d.reason
+    assert on().evaluate(idle, recent_token_ms=27.0, now=0.0).strategy == Strategy.FULL_BURST
+    # Off by default: earlier experiments keep the policy they were measured with.
+    assert AdaptivePolicy(_m4_pro(), solo_token_ms=26.0).evaluate(busy, recent_token_ms=27.0, now=0.0).strategy == Strategy.FULL_BURST
+
+
+def test_own_queued_work_between_steps_does_not_pause_when_clients_are_known():
+    # E10 (e10_v1, M5, 2026-12-07): between questions the GPU still runs the agent's own prefill and no token timing
+    # is available. Whole-GPU heuristics read that as external load; per-process accounting shows 0.2% other.
+    m = _metrics(gpu_active_pct=92.0, gpu_pstate=12.0, gpu_other_pct=0.2, gpu_self_pct=91.0)
+    d = AdaptivePolicy(_m4_pro(), solo_token_ms=22.0).evaluate(m, recent_token_ms=None, now=0.0)
+    assert d.strategy == Strategy.FULL_BURST
+    # Without per-process accounting the fallback still treats it as external (the old behaviour).
+    d_v1 = AdaptivePolicy(_m4_pro(), solo_token_ms=22.0, use_gpu_clients=False).evaluate(m, recent_token_ms=None, now=0.0)
+    assert d_v1.strategy == Strategy.PAUSE_WARM
+
 def test_generalization_across_fanless_air_and_128gb_max():
     # Fanless 16 GB MacBook Air defaults to ECO_CRUISE when quiet (unless user_boost=True)
     air_policy = AdaptivePolicy(_m2_air_fanless(), quiet_ramp_s=1.0)

@@ -123,16 +123,19 @@ def main():
              ("unthrottled", "agent at full speed", SC["bad"]),
              ("qos_thread_bg", "full speed, macOS low-priority thread", "#e07b6f"),
              ("darwin_bg", "full speed, macOS background process", "#eea59b"),
+             ("duty:0.2", "fixed pacing, runs 20% of the time", "#6d6d6d"),
+             ("naive", "pause whenever GPU or CPU is busy", "#6d6d6d"),
+             ("adaptive_v1", "our policy without per-app GPU time", "#6d6d6d"),
              ("adaptive", "our adaptive policy", SC["ours"])]
     ROWS3 = [r for r in ROWS3 if r[0] in modes + ["none"]]
-    PANELS = [("frames", "miss_pct", "GPU renderer:\nframes dropped (%)", "lower is better"),
-              ("stream", "gb_s", "Memory-heavy app:\nbandwidth (GB/s)", "higher is better"),
+    PANELS = [("frames", "miss_pct", "GPU renderer:\nframes missed (%)", "lower is better"),
+              ("stream", "gb_s", "Memory-bound app:\nbandwidth (GB/s)", "higher is better"),
               ("build", "build_s", "Compile:\nbuild time (s)", "lower is better")]
 
     def raw(m, fg, key):
         return [r[key] for r in rows if r["mode"] == m and r["fg"] == fg and r.get(key) is not None]
 
-    fig, axes = plt.subplots(1, 4, figsize=(7.0, 2.35), sharey=True, gridspec_kw=dict(wspace=0.12))
+    fig, axes = plt.subplots(1, 4, figsize=(7.0, 2.4), sharey=True, gridspec_kw=dict(wspace=0.12))
     ys = list(range(len(ROWS3)))[::-1]
     for ax, (fg, key, title, better) in zip(axes, PANELS):
         base = raw("none", fg, key)
@@ -160,15 +163,15 @@ def main():
         if busy:
             ax.barh(y - 0.17, st.fmean(busy), 0.32, color=col, alpha=0.9, zorder=2)
             ax.text(st.fmean(busy), y - 0.17, f" {st.fmean(busy):.0f}", va="center", fontsize=5.8, zorder=4)
-    ax.set_title("The agent's work:\nnotes written per minute", fontsize=7.2, fontweight="normal")
-    ax.set_xlabel("light: user idle; dark: user busy", fontsize=6.3, color=SC["muted"])
+    ax.set_title("The agent's work: notes per minute\n(light: user idle; dark: user busy)", fontsize=7.2, fontweight="normal")
+    ax.set_xlabel("more is better", fontsize=6.3, color=SC["muted"])
     ax.grid(axis="x", color=SC["grid"], lw=0.5, zorder=0)
     ax.set_xlim(0, ax.get_xlim()[1] * 1.2)
     axes[0].set_yticks(ys, [r[1] for r in ROWS3])
     for a_ in axes[1:]:
         a_.tick_params(left=False)
     out = a.report / "main_report/figures/fig_s4_harm.pdf"
-    fig.savefig(out)
+    fig.savefig(out, bbox_inches="tight", pad_inches=0.02)
     print("wrote", out)
 
     # ---------------- Table: per-mode summary ----------------
@@ -180,7 +183,7 @@ def main():
     for m in ["none"] + modes:
         idle_cpm = mean_of("cycles", m, ["idle"])
         dur_idle = mean_of("dur", m, ["idle"])
-        busy_cpm = [r["cycles"] / r["dur"] * 60 for r in rows if r["mode"] == m and r["fg"] in BUSY]
+        busy_cpm = [r["cycles"] / r["dur"] * 60 for r in rows if r["mode"] == m and r["fg"] in ("frames", "stream", "build")]
         e = dict(
             idle_cycles_per_min=(idle_cpm / dur_idle * 60) if idle_cpm is not None and dur_idle else None,
             busy_cycles_per_min=st.fmean(busy_cpm) if busy_cpm else None,
@@ -211,11 +214,11 @@ def main():
             harms.append(f(t_ci(v)[0], "{:+.0f}") if v else "--")
         if m == "none":
             harms = ["0"] * 4
-        lines.append(f"{tex(LABEL[m])} & " + " & ".join(harms) + f" & {f(e['idle_cycles_per_min'])} & {f(e['busy_cycles_per_min'])}"
+        lines.append(f"{tex(SHORT[m])} & " + " & ".join(harms) + f" & {f(e['idle_cycles_per_min'])} & {f(e['busy_cycles_per_min'])}"
                      f" & {f(e['idle_sys_w'], '{:.1f}')} & {f(e['idle_die_max'])} & {f(e['idle_fan_max'])}"
                      f" & {f(st.median(e['react_s']) if e['react_s'] else None, '{:.1f}')} \\\\")
     tab = ("\\begin{tabular}{l rrrr rr rrr r}\n\\toprule\n"
-           " & \\multicolumn{4}{c}{Harm to the user's work} & \\multicolumn{2}{c}{Agent cycles/min} & \\multicolumn{3}{c}{User idle} & \\\\\n"
+           " & \\multicolumn{4}{c}{Harm to the user's work} & \\multicolumn{2}{c}{Notes per minute} & \\multicolumn{3}{c}{With the user idle} & \\\\\n"
            "\\cmidrule(lr){2-5}\\cmidrule(lr){6-7}\\cmidrule(lr){8-10}\n"
            "Agent & Frames & BW & Build & UI & idle & busy & W & die\\,$^\\circ$C & fan rpm & pause s \\\\\n\\midrule\n"
            + "\n".join(lines) + "\n\\bottomrule\n\\end{tabular}\n")
@@ -245,7 +248,7 @@ def main():
         ax.axhline(st.fmean(base), color=SC["ref"], ls="--", lw=0.7)
         ax.text(ax.get_xlim()[1], st.fmean(base) + 2, "renderer alone ", ha="right", fontsize=6.3, color=SC["ref"])
     ax.set_xlabel("notes the agent writes per minute while the user is idle (more is better)")
-    ax.set_ylabel("frames dropped (%) while\nthe user renders (less is better)")
+    ax.set_ylabel("extra frames missed (pp) while\nthe user renders (less is better)")
     ax.grid(color=SC["grid"], lw=0.5, zorder=0)
     ax.set_ylim(-8, 110)
     for k, (n, lab, col) in enumerate(key):
@@ -274,9 +277,9 @@ def main():
                 f"\\caption{{\\red{{Harm to each foreground, mean and paired 95\\% $t$-interval over {n_rep} repetitions. "
                 "Frames and UI: extra percentage points of missed frames or late wake-ups; bandwidth: \\% lost; build: \\% slower. "
                 "An interval that contains 0 means no detectable harm.}}\n\\label{tab:s4-full}\n\\footnotesize\n"
-                "\\begin{tabular}{l rrrr}\n\\toprule\n"
+                "\\resizebox{\\linewidth}{!}{\\begin{tabular}{l rrrr}\n\\toprule\n"
                 "Agent & Renderer frames (pp) & Memory bandwidth (\\%) & Build time (\\%) & UI wake-ups (pp) \\\\\n\\midrule\n"
-                + "\n".join(full) + "\n\\bottomrule\n\\end{tabular}\n\\end{table}\n")
+                + "\n".join(full) + "\n\\bottomrule\n\\end{tabular}}\n\\end{table}\n")
     out_full = a.report / "main_report/tables/tab_s4_full.tex"
     out_full.write_text(tab_full)
     print("wrote", out_full)
@@ -306,17 +309,25 @@ def main():
         xs = [float(k.split(":")[1]) * 100 for k in duty] + ([100.0] if "unthrottled" in lv else [])
         keys = duty + (["unthrottled"] if "unthrottled" in lv else [])
         fig, axes = plt.subplots(1, 3, figsize=(7.0, 2.0))
-        for ax, (k, yl) in zip(axes, [("cpm", "agent cycles / min"), ("jpc", "energy per cycle (J)"), ("die", "max die temp. (°C)")]):
+        full = nums["sweep"]["unthrottled"]["cpm"][0] if "unthrottled" in nums["sweep"] else None
+        panels = [("cpm", "notes per minute"), ("jpc", "extra energy per note (J)"), ("die", "max die temperature (°C)")]
+        for ax, (k, yl) in zip(axes, panels):
             ms = [nums["sweep"][kk][k] for kk in keys]
             ax.errorbar(xs, [m[0] for m in ms], yerr=[[m[0] - m[1] for m in ms], [m[2] - m[0] for m in ms]], fmt="o-",
-                        ms=3, color="#333333", capsize=1.5, lw=1)
-            for b, mk in (("burst:2:8", "s"), ("burst:5:20", "^")):
+                        ms=3, color="#333333", capsize=1.5, lw=1, label="sleep after every step")
+            if k == "cpm" and full:  # what pacing would give if work scaled with the duty cycle
+                ax.plot([0, 100], [0, full], ":", color="#888888", lw=0.9, label="proportional to duty")
+            if k == "jpc":
+                ax.set_ylim(0, 120)  # below 20% duty a block holds a handful of notes: the estimate is noise
+            for b, mk, lab in (("burst:2:8", "s", "bursts, 2 s on / 8 s off"), ("burst:5:20", "^", "bursts, 5 s on / 20 s off")):
                 if b in nums["sweep"]:
                     v = nums["sweep"][b][k]
-                    ax.errorbar([20], [v[0]], yerr=[[v[0] - v[1]], [v[2] - v[0]]], fmt=mk, ms=4, color="#c0392b", capsize=1.5)
-            ax.set_xlabel("duty cycle (%)")
+                    ax.errorbar([20], [v[0]], yerr=[[v[0] - v[1]], [v[2] - v[0]]], fmt=mk, ms=4, color="#c0392b",
+                                capsize=1.5, label=lab)
+            ax.set_xlabel("share of time running (%)")
             ax.set_ylabel(yl)
             ax.grid(color="#eeeeee", lw=0.5)
+        axes[0].legend(fontsize=5.8, loc="upper left", frameon=False)
         fig.tight_layout(w_pad=1.0)
         out = a.report / "main_report/figures/fig_s4_energy.pdf"
         fig.savefig(out, bbox_inches="tight")

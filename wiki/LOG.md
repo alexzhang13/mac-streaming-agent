@@ -1230,3 +1230,41 @@ Restructured `wiki/report/` into a consolidated 6-page main paper (`Abstract`, `
 ## [2026-12-06] code | Session analysis for the §4 ablation and E10 tables, not run on real data
 - New `experiments/paper_final/make_s4_session.py`: per-segment harm against the same rep's no-agent block, work, power, heat, reaction, launch memory; writes `tab_s4_ablation(.tex|_full.tex)`, `tab_s4_e10.tex` (via `score_e10.report`) and `out/s4_session_numbers.json`.
 - New `experiments/paper_final/fake_session.py` (synthetic logs with injected effects) and `tests/test_s4_session.py` (8 tests, all pass). Noted in [paper-systems-m5](experiments/paper-systems-m5.md) § Setup. No measurements were made.
+
+## [2026-12-07] experiment | fact_v1 complete (5 reps); OS thermal signal correction
+- `fact_v1` finished. The headline numbers and the build-baseline check are in the report changelog §3.17; `experiments/paper_final/out/s4_numbers.json`.
+- Corrected `experiments/paper-systems-m5.md`: macOS thermal pressure did reach "moderate" for 72 s, at 95.6 °C. It was not "nominal in every sample" as earlier partial data suggested.
+- `analyze.py` now records `prev_fg` and `harm_pooled`; `run.py` now has `--max-swap-gib`.
+
+## [2026-12-07] experiment | E3 sweep + E4 reclaim
+- Added the E3/E4 findings to `experiments/paper-systems-m5.md`: per-step pacing slows steps 1.5×, bursts do not; S4 unload leaves 2.9 GiB below MLX.
+
+## [2026-12-07] code+experiment | policy GPU-fallback bug (E10) fixed
+- `core/control/policy.py`: the whole-GPU heuristics are now used only when per-process GPU accounting is unavailable. The evidence and scope are in `experiments/paper-systems-m5.md`. E10 is rerun as `e10_v2`.
+
+## [2026-12-07] experiment | E8 run invalidated (locked screen)
+e8_v1 measured ~100% missed WebGL frames with no agent because the session was locked (Safari rAF ~30 Hz). Data moved to `e8_v1_INVALID_screen_locked`; `fg.py webgl` now logs lock state; rerun gated on an unlocked, idle screen. See [[paper-systems-m5]].
+
+## [2026-12-07] experiment+code | E9 v1 aborted; adaptive_exit and auto-sized allocation for E9 v2
+E9 v1 hit the 4 GiB swap guard: the policy reached S4 6 s into an 18 GiB allocation, but in-process unload freed only 0.2 GiB. Added bgagent mode `adaptive_exit` (S4 re-execs the process) with a reload-fits gate, and `run.py --launch-mb auto:<margin>`. See [[paper-systems-m5]].
+
+## [2026-12-07] experiment | E10 v2 done; E9 smoke passed
+E10 v2: under the policy the agent's answers are identical to unthrottled on shared questions (0 discordant, n=28), median latency 245 s vs 5 s, coverage 38%; the user's programs are unharmed. adaptive_exit smoke: re-exec frees the model (0.018 GiB) and reloads after pressure ends. See [[paper-systems-m5]].
+
+## [2026-12-07] experiment | fact_burst complete
+Bursts 2 s/8 s: +10.8 pp renderer, 8 notes/min; per-step 20%: +9.2 pp, 6; policy: +0.4 pp [0.1, 0.7], 26. Paper wording changed from "no detectable harm" to "under 1 point". See [[paper-systems-m5]].
+
+## [2026-12-07] update | Final report main text trimmed to 7 pages
+Wording-only trim of report §4.3/§4.4 and conclusion; timeline figure regenerated with tight bounding box (`experiments/paper_final/make_s4_timeline.py`). No measurements changed. E8 (Safari) and E9 v4 (memory) remain paused at the user's request. Details: report `REVISION_CHANGELOG.md` §3.32.
+
+## [2026-12-07] experiment | Policy rule attribution; renderer GPU-share validation; E8/E9 resumed
+Per-tick policy reasons (sess_v1, fact_v1): renderer pauses come from the per-process GPU rule (98–99% of ticks); compile and memory-bound app pauses from the P-core CPU rule (96–99%), usually with heat. No bandwidth rule fires (none exists). Synthetic renderer alone: median GPU frame time 8.35 ms of 16.7 ms (50%), matching the I/O-registry reading of 48–66%. E8 (Safari) and E9 v4 (memory) resumed with the user's permission. See `wiki/experiments/paper-systems-m5.md` and report changelog 3.33–3.34.
+
+## [2026-12-07] experiment | E9 v4 done; adaptive_exit resume bug fixed; E10 memory-traffic rule added (opt-in)
+E9 v4 results vary with background memory state (only rep 0 swapped). The restarted agent's policy forgot it was unloaded and reloaded too early; fixed in `experiments/paper_systems/bgagent.py` resume(). New opt-in policy rule on CPU-side DRAM traffic (`core/control/policy.py`, `use_bw_rule`), off by default; E10 tests it against a one-thread memory-bound app. Details in `wiki/experiments/paper-systems-m5.md` and report changelog 3.35.
+
+## [2026-12-07] experiment | E6 Safari: no harm even unthrottled at ~20% GPU; policy pauses needlessly
+See `wiki/experiments/paper-systems-m5.md` (E6 Safari WebGL) and report changelog 3.37.
+
+## [2026-12-07] finding | Awake display + terminal reads ~4–5% other GPU, near the 5% pause threshold
+See `wiki/experiments/paper-systems-m5.md`; report changelog 3.38. E10 restarted as e10bw_v2 with the display asleep.

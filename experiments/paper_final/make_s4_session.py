@@ -55,9 +55,17 @@ LABEL = {
     "adaptive_no_thermal": "No heat rule",
     "adaptive_no_hysteresis": "No slow recovery",
     "adaptive_no_memory": "No memory rule",
+    "adaptive_exit": "Ours, unload by restart",
+    "adaptive_bw": "Ours + memory-traffic rule",
+    "monitor_only": "Sensors only, no model",
+    "oracle": "Oracle pause",
+    "react": "Full context (ReAct), unthrottled",
+    "react_adaptive": "Full context (ReAct), our policy",
 }
-ORDER = ["adaptive", "adaptive_v1", "adaptive_no_thermal", "adaptive_no_hysteresis", "adaptive_no_memory",
-         "unthrottled", "none"]
+ORDER = ["none", "monitor_only", "unthrottled", "oracle", "adaptive", "adaptive_v1", "adaptive_no_thermal",
+         "adaptive_no_hysteresis", "adaptive_no_memory", "adaptive_exit", "adaptive_bw", "react", "react_adaptive"]
+MAIN = ["none", "unthrottled", "oracle", "adaptive", "adaptive_v1", "adaptive_no_thermal", "adaptive_no_hysteresis",
+        "adaptive_no_memory"]  # rows of the main-text ablation table
 E10_LABEL = {
     "react": "Full context (ReAct), unthrottled",
     "full": "Window + search + code, unthrottled",
@@ -153,6 +161,12 @@ def _in(recs, t0, t1, key="wall"):
     return [x for x in recs if t0 <= x[key] < t1]
 
 
+def _fp_gib(m: dict) -> float | None:  # mon.py logs the agent's phys_footprint as agent_footprint_mb
+    if m.get("fp_agent_gib") is not None:
+        return m["fp_agent_gib"]
+    return m["agent_footprint_mb"] / 1024 if m.get("agent_footprint_mb") is not None else None
+
+
 def _mean(xs):
     xs = [x for x in xs if x is not None]
     return st.fmean(xs) if xs else None
@@ -218,8 +232,8 @@ def analyse(d: Path, build_baseline: str = "rep") -> dict:
             row["fan_max"] = _max(m.get("fan_rpm") for m in ms)
             if s["fg"] == "launch":
                 pre = _in(mon, t0 - PRE_S, t0, "ts")
-                fpb = [m["fp_agent_gib"] for m in pre if m.get("fp_agent_gib") is not None]
-                fpd = [m["fp_agent_gib"] for m in ms if m.get("fp_agent_gib") is not None]
+                fpb = [g for g in map(_fp_gib, pre) if g is not None]
+                fpd = [g for g in map(_fp_gib, ms) if g is not None]
                 row["fp_before_gib"] = st.median(fpb) if fpb else None
                 row["fp_min_gib"] = min(fpd) if fpd else None
                 row["fp_mean_gib"] = st.fmean(fpd) if fpd else None
@@ -285,6 +299,8 @@ def analyse(d: Path, build_baseline: str = "rep") -> dict:
         if idle:  # duration-weighted
             e["idle_d_w"] = sum(r["d_w"] * r["dur"] for r in idle) / sum(r["dur"] for r in idle)
         e["idle_sys_w"] = _mean(r.get("sys_w") for r in rs if r["fg"] == IDLE)
+        e["idle_die_max"] = _mean(r.get("die_max") for r in rs if r["fg"] == IDLE)
+        e["idle_fan_max"] = _mean(r.get("fan_max") for r in rs if r["fg"] == IDLE)
         for k in ("react_s", "recover_s"):
             v = [r[k] for r in rs if r.get(k) is not None]
             if v:
@@ -293,7 +309,7 @@ def analyse(d: Path, build_baseline: str = "rep") -> dict:
         e["never_paused"] = sum(bool(r.get("never_paused")) for r in rs)
         e["never_recovered"] = sum(bool(r.get("never_recovered")) for r in rs)
         e["already_paused"] = sum(r.get("working_at_start") is False for r in rs)
-        for k in ("fp_before_gib", "fp_min_gib", "fp_mean_gib", "swap_growth_gib", "unloads"):
+        for k in ("fp_before_gib", "fp_min_gib", "fp_mean_gib", "swap_growth_gib", "unloads", "compress_mbps", "swapout_mbps"):
             v = [r[k] for r in rs if r.get(k) is not None]
             if v:
                 e[k] = st.fmean(v)
@@ -329,13 +345,14 @@ def analyse(d: Path, build_baseline: str = "rep") -> dict:
 
 # ----------------------------------------------------------------------------- tables
 COLS = [  # (key, header, format)
-    ("harm_frames", "Frames missed (pp)", "{:+.1f}"),
-    ("harm_stream", "Bandwidth lost (\\%)", "{:+.0f}"),
-    ("harm_build", "Build slower (\\%)", "{:+.0f}"),
-    ("idle_cyc_per_min", "Work idle (cycles/min)", "{:.0f}"),
-    ("die_max", "Max die ($^\\circ$C)", "{:.0f}"),
-    ("switches_per_min", "Mode switches/min", "{:.1f}"),
-    ("react_s", "Time to pause (s)", "{:.1f}"),
+    ("harm_frames", "Frames (pp)", "{:+.1f}"),
+    ("harm_stream", "BW lost (\\%)", "{:+.0f}"),
+    ("harm_build", "Build (\\%)", "{:+.0f}"),
+    ("idle_cyc_per_min", "Notes/min, idle", "{:.0f}"),
+    ("idle_d_w", "Extra W, idle", "{:+.0f}"),
+    ("idle_die_max", "Die $^\\circ$C, idle", "{:.0f}"),
+    ("switches_per_min", "Switches/min", "{:.1f}"),
+    ("react_s", "Pause (s)", "{:.1f}"),
 ]
 
 
@@ -351,8 +368,10 @@ def _cell(e: dict, key: str, fmt: str, full: bool) -> str:
     if v is None:
         return "--"
     s = _fmt(v["mean"], fmt)
-    if full and v["n"] > 1:
+    if full and v["n"] > 3:
         s += f" \\scriptsize[{_fmt(v['lo'], fmt)}, {_fmt(v['hi'], fmt)}]"
+    elif full and v["n"] > 1:  # 2-3 repetitions: a t-interval is uninformative; give the range of the repetitions
+        s += f" \\scriptsize({_fmt(min(v['all']), fmt)} to {_fmt(max(v['all']), fmt)})"
     return s
 
 
@@ -370,9 +389,10 @@ def ablation_tables(res: dict) -> tuple[str, str]:
     main, full = [], []
     for m in res["modes"]:
         e = s[m]
-        main.append(f"{tex(label(m))} & " + " & ".join(_cell(e, k, f, False) for k, f in ((k, f) for k, _, f in cols)) + " \\\\")
+        if m in MAIN:
+            main.append(f"{tex(label(m))} & " + " & ".join(_cell(e, k, f, False) for k, f in ((k, f) for k, _, f in cols)) + " \\\\")
         extra = [("harm_build_pooled" if build_key == "harm_build" else "harm_build", "{:+.0f}"),
-                 ("recover_s", "{:.1f}"), ("idle_d_w", "{:+.1f}")]
+                 ("recover_s", "{:.1f}"), ("idle_fan_max", "{:.0f}")]
         full.append(f"{tex(label(m))} & " + " & ".join(_cell(e, k, f, True) for k, _, f in cols)
                     + " & " + " & ".join(_cell(e, k, f, True) for k, f in extra) + " \\\\")
     tab = ("\\begin{tabular}{l" + " r" * len(cols) + "}\n\\toprule\n"
@@ -380,13 +400,13 @@ def ablation_tables(res: dict) -> tuple[str, str]:
     n_rep = max((e["reps"] for e in s.values()), default=0)
     other = "pooled over repetitions" if build_key == "harm_build" else "of the same repetition"
     tab_full = ("\\begin{table}[H]\n\\centering\n"
-                f"\\caption{{\\red{{Policy ablation over one scripted user session, mean and 95\\% $t$-interval over "
-                f"{n_rep} repetitions (paired against the no-agent block of the same repetition for harm and power). "
+                f"\\caption{{\\red{{Policy ablation over one scripted user session: mean over {n_rep} repetitions and, in "
+                f"parentheses, the lowest and highest repetition (paired against the no-agent block of the same repetition for harm and power). "
                 f"Build (alt.) compares with the no-agent build time {other}. Recovery: seconds from the end of a busy "
-                "phase until the agent works again. $\\Delta$W: system power while the user is idle, minus no agent.}}\n"
+                "phase until the agent works again. Extra W: system power while the user is idle, minus no agent. Die and fan: peak per idle phase, averaged.}}\n"
                 "\\label{tab:s4-ablation-full}\n\\scriptsize\n\\resizebox{\\linewidth}{!}{%\n"
                 "\\begin{tabular}{l" + " r" * (len(cols) + 3) + "}\n\\toprule\n"
-                f"Agent & {head} & Build (alt.) (\\%) & Recovery (s) & $\\Delta$W idle \\\\\n\\midrule\n"
+                f"Agent & {head} & Build (alt.) (\\%) & Recovery (s) & Fan rpm, idle \\\\\n\\midrule\n"
                 + "\n".join(full) + "\n\\bottomrule\n\\end{tabular}}\n\\end{table}\n")
     return tab, tab_full
 
